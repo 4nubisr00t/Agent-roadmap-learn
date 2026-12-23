@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { renderMarkdown, triggerMermaidRender } from '../utils/markdown.js';
 import { SYSTEM_PROMPTS, AISettingsState, loadMergedAISettings, normalizeSavedSettings } from './modals/AISettingsModal.js';
-import { IconAI, IconUser, IconBook, IconSend, IconTrash, IconSettings, IconFileText, IconSparkles, IconLightning } from './Icons.js';
+import { IconAI, IconUser, IconBook, IconSend, IconSettings, IconFileText, IconSparkles, IconLightning } from './Icons.js';
 import { useFeedback } from './FeedbackProvider.js';
 
 interface Task {
@@ -179,7 +179,7 @@ export const TaskAIChat: React.FC<TaskAIChatProps> = ({
     setStreamBuffer('');
 
     const taskAnnotations = annotations.filter(a => a.taskId === task.id);
-    let systemContent = SYSTEM_PROMPTS.mentor || SYSTEM_PROMPTS.pwn;
+    let systemContent = SYSTEM_PROMPTS.mentor;
     if (cfg.customSystemPrompt) {
       systemContent += `\n\n【学员个性化学习偏好】\n${cfg.customSystemPrompt}`;
     }

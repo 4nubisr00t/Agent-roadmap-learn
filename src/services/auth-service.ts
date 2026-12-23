@@ -1,8 +1,10 @@
 import * as path from 'path';
 import * as fs from 'fs';
+import * as crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { getStorageDir } from '../utils/path-helpers.js';
+import { writeJsonFile, ensureDir } from '../utils/file-helpers.js';
 
 export interface User {
   id: string;
@@ -17,39 +19,91 @@ export interface UserPublic {
   createdAt: string;
 }
 
-const JWT_SECRET = process.env.JWT_SECRET || 'roadmap-skill-secret-key-change-in-production';
 const JWT_EXPIRES_IN = '7d';
+
+function resolveJwtSecret(baseDir: string): string {
+  const envSecret = process.env.JWT_SECRET?.trim();
+  if (envSecret) {
+    return envSecret;
+  }
+
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('JWT_SECRET environment variable must be set in production.');
+  }
+
+  // Persist a CSPRNG secret locally for dev/single-user mode instead of a hardcoded literal
+  const secretFile = path.join(baseDir, '.jwt-secret');
+  try {
+    if (fs.existsSync(secretFile)) {
+      const existing = fs.readFileSync(secretFile, 'utf-8').trim();
+      if (existing.length >= 32) {
+        return existing;
+      }
+    }
+    const generated = crypto.randomBytes(48).toString('hex');
+    fs.mkdirSync(baseDir, { recursive: true });
+    fs.writeFileSync(secretFile, generated, { encoding: 'utf-8', mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(48).toString('hex');
+  }
+}
 
 export class AuthService {
   private usersFile: string;
+  private jwtSecret: string | null = null;
+  private mutationQueue: Promise<void> = Promise.resolve();
 
-  constructor() {
-    const baseDir = path.dirname(getStorageDir());
-    this.usersFile = path.join(baseDir, 'users.json');
+  constructor(baseDir?: string) {
+    const resolvedBase = baseDir ?? path.dirname(getStorageDir());
+    this.usersFile = path.join(resolvedBase, 'users.json');
+  }
+
+  private getJwtSecret(): string {
+    if (process.env.JWT_SECRET?.trim()) {
+      return process.env.JWT_SECRET.trim();
+    }
+    if (!this.jwtSecret) {
+      this.jwtSecret = resolveJwtSecret(path.dirname(this.usersFile));
+    }
+    return this.jwtSecret;
+  }
+
+  private async runSerialized<T>(operation: () => Promise<T>): Promise<T> {
+    const previous = this.mutationQueue;
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.mutationQueue = current;
+
+    try {
+      await previous;
+      return await operation();
+    } finally {
+      release();
+    }
   }
 
   private loadUsers(): User[] {
-    try {
-      if (!fs.existsSync(this.usersFile)) {
-        return [];
-      }
-      const raw = fs.readFileSync(this.usersFile, 'utf-8');
-      return JSON.parse(raw);
-    } catch {
+    if (!fs.existsSync(this.usersFile)) {
       return [];
     }
+    const raw = fs.readFileSync(this.usersFile, 'utf-8');
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      throw new Error('Corrupt user store: expected an array of users');
+    }
+    return parsed as User[];
   }
 
-  private saveUsers(users: User[]): void {
-    const dir = path.dirname(this.usersFile);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-    fs.writeFileSync(this.usersFile, JSON.stringify(users, null, 2), 'utf-8');
+  private async saveUsers(users: User[]): Promise<void> {
+    await ensureDir(path.dirname(this.usersFile));
+    await writeJsonFile(this.usersFile, users);
   }
 
   async register(username: string, password: string): Promise<{ user: UserPublic; token: string }> {
-    const cleanUsername = username.trim();
+    const cleanUsername = (username ?? '').trim();
     if (!cleanUsername || cleanUsername.length < 2) {
       throw new Error('用户名长度至少为 2 个字符');
     }
@@ -57,43 +111,45 @@ export class AuthService {
       throw new Error('密码长度至少为 6 个字符');
     }
 
-    const users = this.loadUsers();
-    const existing = users.find(u => u.username.toLowerCase() === cleanUsername.toLowerCase());
-    if (existing) {
-      throw new Error(`用户名 "${cleanUsername}" 已经存在，请直接登录或换一个用户名`);
-    }
+    return this.runSerialized(async () => {
+      const users = this.loadUsers();
+      const existing = users.find((u) => u.username.toLowerCase() === cleanUsername.toLowerCase());
+      if (existing) {
+        throw new Error(`用户名 "${cleanUsername}" 已经存在，请直接登录或换一个用户名`);
+      }
 
-    const passwordHash = await bcrypt.hash(password, 10);
-    const now = new Date().toISOString();
-    const newUser: User = {
-      id: `usr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      username: cleanUsername,
-      passwordHash,
-      createdAt: now,
-    };
+      const passwordHash = await bcrypt.hash(password, 10);
+      const now = new Date().toISOString();
+      const newUser: User = {
+        id: `usr_${crypto.randomUUID()}`,
+        username: cleanUsername,
+        passwordHash,
+        createdAt: now,
+      };
 
-    users.push(newUser);
-    this.saveUsers(users);
+      users.push(newUser);
+      await this.saveUsers(users);
 
-    const token = this.generateToken(newUser);
-    return {
-      user: { id: newUser.id, username: newUser.username, createdAt: newUser.createdAt },
-      token,
-    };
+      const token = this.generateToken(newUser);
+      return {
+        user: { id: newUser.id, username: newUser.username, createdAt: newUser.createdAt },
+        token,
+      };
+    });
   }
 
   async login(username: string, password: string): Promise<{ user: UserPublic; token: string }> {
-    const cleanUsername = username.trim();
+    const cleanUsername = (username ?? '').trim();
     const users = this.loadUsers();
-    const user = users.find(u => u.username.toLowerCase() === cleanUsername.toLowerCase());
+    const user = users.find((u) => u.username.toLowerCase() === cleanUsername.toLowerCase());
 
     if (!user) {
-      throw new Error('用户不存在，请先注册');
+      throw new Error('用户名或密码错误');
     }
 
-    const isMatch = await bcrypt.compare(password, user.passwordHash);
+    const isMatch = await bcrypt.compare(password ?? '', user.passwordHash);
     if (!isMatch) {
-      throw new Error('密码错误，请重试');
+      throw new Error('用户名或密码错误');
     }
 
     const token = this.generateToken(user);
@@ -105,9 +161,9 @@ export class AuthService {
 
   verifyToken(token: string): UserPublic | null {
     try {
-      const decoded = jwt.verify(token, JWT_SECRET) as { id: string; username: string };
+      const decoded = jwt.verify(token, this.getJwtSecret()) as { id: string; username: string };
       const users = this.loadUsers();
-      const user = users.find(u => u.id === decoded.id);
+      const user = users.find((u) => u.id === decoded.id);
       if (!user) return null;
       return { id: user.id, username: user.username, createdAt: user.createdAt };
     } catch {
@@ -118,7 +174,7 @@ export class AuthService {
   private generateToken(user: User): string {
     return jwt.sign(
       { id: user.id, username: user.username },
-      JWT_SECRET,
+      this.getJwtSecret(),
       { expiresIn: JWT_EXPIRES_IN }
     );
   }

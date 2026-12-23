@@ -2,10 +2,27 @@ import katex from 'katex';
 import hljs from 'highlight.js';
 import { Marked } from 'marked';
 import mermaid from 'mermaid';
+import DOMPurify from 'dompurify';
+
+/**
+ * Sanitize rendered HTML to prevent XSS while preserving safe KaTeX, Mermaid,
+ * highlight.js, Obsidian Callout, and copy-button markup.
+ */
+export function sanitizeRenderedHtml(html: string): string {
+  if (typeof window === 'undefined' || !DOMPurify || typeof DOMPurify.sanitize !== 'function') {
+    return html;
+  }
+  return DOMPurify.sanitize(html, {
+    ADD_ATTR: ['data-code', 'data-wikilink', 'data-processed', 'target', 'rel'],
+    FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form'],
+    FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur'],
+  });
+}
 
 // Initialize mermaid
 mermaid.initialize({
   startOnLoad: false,
+  securityLevel: 'strict',
   theme: 'dark',
   themeVariables: {
     darkMode: true,
@@ -318,7 +335,7 @@ export function renderMarkdown(content: string): string {
       const idx = blockMathTokens.length;
       const cleanMath = fixBrokenLatexControls(rawMath).trim();
       try {
-        const rendered = katex.renderToString(cleanMath, { displayMode: true, throwOnError: false });
+        const rendered = katex.renderToString(cleanMath, { displayMode: true, throwOnError: false, trust: false });
         blockMathTokens.push(
           `<div class="katex-block-wrapper my-3 overflow-x-auto text-center py-2 px-3 bg-zinc-900/40 rounded-xl border border-zinc-800/50">${rendered}</div>`
         );
@@ -334,7 +351,7 @@ export function renderMarkdown(content: string): string {
       const idx = inlineMathTokens.length;
       const cleanMath = fixBrokenLatexControls(rawMath).trim();
       try {
-        const rendered = katex.renderToString(cleanMath, { displayMode: false, throwOnError: false });
+        const rendered = katex.renderToString(cleanMath, { displayMode: false, throwOnError: false, trust: false });
         inlineMathTokens.push(rendered);
       } catch {
         inlineMathTokens.push(escapeHtml(cleanMath));
@@ -434,10 +451,10 @@ export function renderMarkdown(content: string): string {
     html = html.replace(/ZZKATEXBLOCK(\d+)ZZ/g, (_m, idx) => blockMathTokens[Number(idx)] || '');
     html = html.replace(/ZZKATEXINLINE(\d+)ZZ/g, (_m, idx) => inlineMathTokens[Number(idx)] || '');
 
-    return html;
+    return sanitizeRenderedHtml(html);
   } catch (err) {
     console.warn('Markdown parse fallback:', err);
-    return content;
+    return escapeHtml(content);
   }
 }
 

@@ -36,12 +36,10 @@ import {
   IconSparkles,
   IconFileText,
   IconUpload,
-  IconFlame,
   IconLayers,
   IconRefresh,
   IconClock,
   IconMenu,
-  IconAI,
   IconPlay,
   IconDiamond,
   IconTerminal,
@@ -277,6 +275,7 @@ const App: React.FC = () => {
       }, 150);
       return () => clearTimeout(timer);
     }
+    return undefined;
   }, [isEditModalOpen, modalActiveTab, leftPaneTab, rightPaneTab, isDesktopSplit, editingTask?.description, streamingLectureText]);
   const [searchKeyword, setSearchKeyword] = useState('');
   const [taskFormError, setTaskFormError] = useState('');
@@ -1804,7 +1803,6 @@ const App: React.FC = () => {
   };
 
   const doneTasksCount = tasks.filter(t => normalizeStatus(t.task.status) === 'done').length;
-  const inProgressCount = tasks.filter(t => normalizeStatus(t.task.status) === 'in-progress').length;
   const totalTasksCount = tasks.length;
   const progressPercent = totalTasksCount > 0 ? Math.round((doneTasksCount / totalTasksCount) * 100) : 0;
 

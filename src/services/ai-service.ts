@@ -248,6 +248,59 @@ export interface AIRequestConfig {
   messages: ChatMessage[];
 }
 
+const DEFAULT_FETCH_TIMEOUT_MS = 60_000;
+
+/**
+ * Validate outbound AI endpoint URL to mitigate SSRF against cloud metadata
+ * and private internal networks. Allows HTTPS globally, and HTTP loopback
+ * only when explicitly configured (Ollama or ALLOW_LOCAL_AI_URLS=true).
+ */
+export function validateOutboundAiUrl(rawUrl: string, options?: { allowLoopback?: boolean }): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) {
+    throw new Error('缺少 Base URL');
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`无效的 AI Base URL: ${trimmed}`);
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error(`不支持的协议: ${parsed.protocol}`);
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  const allowLoopback = Boolean(options?.allowLoopback) || process.env.ALLOW_LOCAL_AI_URLS === 'true';
+
+  // Always block cloud metadata & link-local addresses
+  if (host === '169.254.169.254' || host.startsWith('169.254.') || host === 'metadata.google.internal' || host === '0.0.0.0') {
+    throw new Error(`出于安全考虑，禁止访问受限地址: ${host}`);
+  }
+
+  // Block RFC1918 private networks unless explicitly opted in
+  const isPrivateIpv4 =
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+  if (isPrivateIpv4 && process.env.ALLOW_LOCAL_AI_URLS !== 'true') {
+    throw new Error(`出于安全考虑，禁止访问私有内网地址: ${host}`);
+  }
+
+  if (isLoopback && !allowLoopback) {
+    throw new Error(`出于安全考虑，禁止访问本地回环地址: ${host}`);
+  }
+
+  if (parsed.protocol === 'http:' && !isLoopback && process.env.ALLOW_LOCAL_AI_URLS !== 'true') {
+    throw new Error('AI API Base URL 必须使用 HTTPS 协议');
+  }
+
+  return trimmed;
+}
+
 export class AIService {
   getPresetProviders(): AIProviderPreset[] {
     return PRESET_PROVIDERS;
@@ -279,7 +332,7 @@ export class AIService {
   getServerKeyStatus(): { vertex: boolean; anubis: boolean } {
     return {
       vertex: Boolean(process.env.VERTEX_API_KEY || process.env.GEMINI_API_KEY),
-      anubis: Boolean(process.env.ANUBIS_GATEWAY_KEY || 'sk-0448f4d2aacffacf756d555794703bf3d13f2487259d98da'),
+      anubis: Boolean(process.env.ANUBIS_GATEWAY_KEY),
     };
   }
 
@@ -505,10 +558,9 @@ export class AIService {
     apiKey: string;
     model: string;
   } {
-    const ANUBIS_GATEWAY_KEY = 'sk-0448f4d2aacffacf756d555794703bf3d13f2487259d98da';
+    const ANUBIS_GATEWAY_KEY = process.env.ANUBIS_GATEWAY_KEY || '';
     const VERTEX_EXPRESS_KEY = process.env.VERTEX_API_KEY || process.env.GEMINI_API_KEY || '';
-    const isLinuxHost = process.platform === 'linux';
-    const defaultGatewayUrl = isLinuxHost ? 'http://127.0.0.1:8000/v1' : 'https://api.anubisroot.top/v1';
+    const defaultGatewayUrl = process.env.AI_BASE_URL || 'https://api.anubisroot.top/v1';
 
     // Check Vertex AI Express provider first
     if (this.isVertexProvider(config.provider, config.baseUrl, config.apiKey)) {
@@ -519,20 +571,15 @@ export class AIService {
       };
     }
 
-    // Auto-migrate legacy default key or empty provider to Anubis Gateway
-    const isLegacyDefault =
-      config.apiKey === 'sk-8edbc2d2456045068188e41b02d6d1b7' ||
-      (!config.provider && !config.baseUrl) ||
-      config.provider === 'anubis-gateway';
-
-    if (isLegacyDefault) {
+    // Empty provider or explicit gateway falls back to configured env gateway
+    if ((!config.provider && !config.baseUrl) || config.provider === 'anubis-gateway') {
       const targetModel =
         config.model === 'deepseek-v4-pro' || config.model === 'deepseek-v4.1-flash'
           ? config.model
-          : 'deepseek-v4.1-flash';
+          : process.env.AI_MODEL || 'deepseek-v4.1-flash';
       return {
-        baseUrl: defaultGatewayUrl,
-        apiKey: config.apiKey && config.apiKey !== 'sk-8edbc2d2456045068188e41b02d6d1b7' ? config.apiKey : ANUBIS_GATEWAY_KEY,
+        baseUrl: config.baseUrl || defaultGatewayUrl,
+        apiKey: config.apiKey || ANUBIS_GATEWAY_KEY,
         model: targetModel,
       };
     }
@@ -543,13 +590,8 @@ export class AIService {
     let apiKey = config.apiKey || '';
     let model = config.model || preset?.defaultModel || 'deepseek-v4.1-flash';
 
-    // Route api.anubisroot.top via local loopback when running on the server host
-    if (isLinuxHost && baseUrl.includes('api.anubisroot.top')) {
-      baseUrl = 'http://127.0.0.1:8000/v1';
-    }
-
     if (!apiKey) {
-      if (config.provider === 'anubis-gateway' || baseUrl.includes('anubisroot.top') || baseUrl.includes('127.0.0.1:8000')) {
+      if (config.provider === 'anubis-gateway' || baseUrl.includes('anubisroot.top')) {
         apiKey = ANUBIS_GATEWAY_KEY;
       } else if (config.provider === 'deepseek' || baseUrl.includes('deepseek')) {
         apiKey = process.env.DEEPSEEK_API_KEY || '';
@@ -621,6 +663,7 @@ export class AIService {
       return { success: false, error: '缺少 API Key' };
     }
 
+    validateOutboundAiUrl(creds.baseUrl, { allowLoopback: config.provider === 'ollama' });
     const endpoint = this.normalizeUrl(creds.baseUrl);
     const start = Date.now();
 
@@ -635,6 +678,7 @@ export class AIService {
       const res = await fetch(endpoint, {
         method: 'POST',
         headers,
+        signal: AbortSignal.timeout(15_000),
         body: JSON.stringify({
           model: creds.model,
           messages: [{ role: 'user', content: 'Hi' }],
@@ -690,6 +734,7 @@ export class AIService {
         error: '未配置有效的 Base URL',
       };
     }
+    validateOutboundAiUrl(cleanBase, { allowLoopback: config.provider === 'ollama' });
     const endpoint = cleanBase.endsWith('/models') ? cleanBase : `${cleanBase}/models`;
 
     try {
@@ -703,6 +748,7 @@ export class AIService {
       const res = await fetch(endpoint, {
         method: 'GET',
         headers,
+        signal: AbortSignal.timeout(15_000),
       });
 
       if (!res.ok) {
@@ -758,6 +804,7 @@ export class AIService {
       throw new Error('未提供 API Key，请先在 AI 导师设置中配置');
     }
 
+    validateOutboundAiUrl(creds.baseUrl, { allowLoopback: config.provider === 'ollama' });
     const endpoint = this.normalizeUrl(creds.baseUrl);
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -769,6 +816,7 @@ export class AIService {
     return await fetch(endpoint, {
       method: 'POST',
       headers,
+      signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
       body: JSON.stringify({
         model: creds.model,
         messages: config.messages,
@@ -969,9 +1017,11 @@ export class AIService {
             stream: false,
           };
 
+          validateOutboundAiUrl(creds.baseUrl, { allowLoopback: options.provider === 'ollama' });
           let res = await fetch(endpoint, {
             method: 'POST',
             headers,
+            signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
             body: JSON.stringify({ ...bodyBase, response_format: { type: 'json_object' } }),
           });
 
@@ -979,6 +1029,7 @@ export class AIService {
             res = await fetch(endpoint, {
               method: 'POST',
               headers,
+              signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
               body: JSON.stringify(bodyBase),
             });
           }

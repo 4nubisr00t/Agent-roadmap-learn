@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import type { Project, Task } from '../models/index.js';
+import type { Task } from '../models/index.js';
 
 export interface VaultStatus {
   available: boolean;
@@ -37,7 +37,6 @@ export class VaultService {
     }
 
     const candidatePaths = [
-      '/home/anubis/obsidian_vault', // User production server Syncthing vault
       path.join(os.homedir(), 'obsidian_vault'),
       path.join(process.cwd(), 'obsidian_vault'),
     ];
@@ -88,7 +87,7 @@ export class VaultService {
         projectCount: 0,
         noteCount: 0,
         syncthingDetected: false,
-        message: '未检测到 Obsidian 笔记库路径，请检查 /home/anubis/obsidian_vault',
+        message: '未检测到 Obsidian 笔记库路径，请设置 OBSIDIAN_VAULT_PATH 环境变量或创建 ~/obsidian_vault',
       };
     }
 
@@ -137,6 +136,14 @@ export class VaultService {
       .trim();
   }
 
+  public escapeYamlString(value: string): string {
+    return String(value ?? '')
+      .replace(/\\/g, '\\\\')
+      .replace(/"/g, '\\"')
+      .replace(/\r/g, '\\r')
+      .replace(/\n/g, '\\n');
+  }
+
   /**
    * Sync a single task note to Obsidian Vault
    */
@@ -178,16 +185,16 @@ export class VaultService {
       // Obsidian Frontmatter (YAML)
       const frontmatter = [
         '---',
-        `id: "${task.id}"`,
-        `projectId: "${project.id}"`,
-        `title: "${task.title.replace(/"/g, '\\"')}"`,
-        `project: "${project.name.replace(/"/g, '\\"')}"`,
-        `status: "${task.status}"`,
-        `priority: "${task.priority}"`,
+        `id: "${this.escapeYamlString(task.id)}"`,
+        `projectId: "${this.escapeYamlString(project.id)}"`,
+        `title: "${this.escapeYamlString(task.title)}"`,
+        `project: "${this.escapeYamlString(project.name)}"`,
+        `status: "${this.escapeYamlString(task.status)}"`,
+        `priority: "${this.escapeYamlString(task.priority)}"`,
         `tags:`,
         `  - "AgentLearn"`,
-        `  - "${this.sanitizeName(project.name)}"`,
-        ...(task.tags || []).map(t => `  - "${t}"`),
+        `  - "${this.escapeYamlString(this.sanitizeName(project.name))}"`,
+        ...(task.tags || []).map(t => `  - "${this.escapeYamlString(t)}"`),
         `updatedAt: "${new Date().toISOString()}"`,
         `syncedSource: "AgentLearn-Studio"`,
         '---',

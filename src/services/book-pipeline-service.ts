@@ -28,27 +28,21 @@ export interface PipelineProgress {
 
 export class BookPipelineService {
   private findPythonPath(): string {
-    const candidates = [
-      '/home/anubis/book_env/bin/python3',
-      '/home/anubis/book_env/bin/python',
-      'python3',
-      'python',
-    ];
-    for (const p of candidates) {
-      if (p.startsWith('/') && fs.existsSync(p)) {
-        return p;
-      }
+    const envPython = process.env.BOOK_PYTHON_PATH?.trim();
+    if (envPython) {
+      return envPython;
     }
     return process.platform === 'win32' ? 'python' : 'python3';
   }
 
   private findScriptPath(): string {
+    const envScript = process.env.BOOK_PARSER_SCRIPT?.trim();
     const possible = [
+      ...(envScript ? [envScript] : []),
       path.join(process.cwd(), 'scripts', 'book_parser.py'),
       path.join(process.cwd(), '..', 'scripts', 'book_parser.py'),
       path.resolve(__dirname, '../../scripts/book_parser.py'),
       path.resolve(__dirname, '../../../scripts/book_parser.py'),
-      '/home/anubis/AgentLearn/scripts/book_parser.py',
     ];
     for (const p of possible) {
       if (fs.existsSync(p)) return p;
@@ -56,9 +50,10 @@ export class BookPipelineService {
     return possible[0];
   }
 
-  async parseBookFile(filePath: string): Promise<ParsedBookResult> {
+  async parseBookFile(filePath: string, timeoutMs: number = 120_000): Promise<ParsedBookResult> {
     const pythonExe = this.findPythonPath();
     const scriptPath = this.findScriptPath();
+    const MAX_OUTPUT_BYTES = 20 * 1024 * 1024;
 
     return new Promise((resolve, reject) => {
       const proc = spawn(pythonExe, [scriptPath, filePath], {
@@ -67,34 +62,55 @@ export class BookPipelineService {
 
       let stdout = '';
       let stderr = '';
+      let settled = false;
+
+      const finish = (err?: Error, result?: ParsedBookResult) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (err) reject(err);
+        else resolve(result!);
+      };
+
+      const timer = setTimeout(() => {
+        proc.kill('SIGKILL');
+        finish(new Error(`沙箱解析书籍超时 (${timeoutMs}ms)`));
+      }, timeoutMs);
 
       proc.stdout.on('data', (d) => {
         stdout += d.toString();
+        if (stdout.length > MAX_OUTPUT_BYTES) {
+          proc.kill('SIGKILL');
+          finish(new Error('沙箱解析输出超过最大缓冲限制'));
+        }
       });
 
       proc.stderr.on('data', (d) => {
-        stderr += d.toString();
+        if (stderr.length < 1024 * 1024) {
+          stderr += d.toString();
+        }
       });
 
       proc.on('close', (code) => {
+        if (settled) return;
         if (code !== 0) {
-          reject(new Error(`沙箱解析书籍失败 (exit ${code}): ${stderr || stdout}`));
+          finish(new Error(`沙箱解析书籍失败 (exit ${code}): ${stderr || stdout}`));
           return;
         }
         try {
           const parsed = JSON.parse(stdout.trim());
           if (parsed.error) {
-            reject(new Error(parsed.error));
+            finish(new Error(parsed.error));
           } else {
-            resolve(parsed);
+            finish(undefined, parsed);
           }
         } catch (err: any) {
-          reject(new Error(`解析书籍输出 JSON 失败: ${err.message}, 输出: ${stdout.slice(0, 300)}`));
+          finish(new Error(`解析书籍输出 JSON 失败: ${err.message}, 输出: ${stdout.slice(0, 300)}`));
         }
       });
 
       proc.on('error', (err) => {
-        reject(new Error(`无法启动沙箱 Python 环境: ${err.message}`));
+        finish(new Error(`无法启动沙箱 Python 环境: ${err.message}`));
       });
     });
   }

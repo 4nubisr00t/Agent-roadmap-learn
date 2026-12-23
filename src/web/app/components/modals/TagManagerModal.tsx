@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import TagBadge from '../TagBadge.js';
 import ColorPicker from '../ColorPicker.js';
-import { IconPin, IconClose, IconPlus, IconTrash, IconEdit, IconCheck } from '../Icons.js';
+import { IconPin, IconClose, IconPlus, IconTrash, IconEdit } from '../Icons.js';
 import { useFeedback } from '../FeedbackProvider.js';
 
 interface Tag {

@@ -92,7 +92,7 @@ export function createServer(): Server {
 	const server = new Server(
 		{
 			name: "roadmap-skill",
-			version: "0.2.1",
+			version: "0.3.0",
 		},
 		{
 			capabilities: {

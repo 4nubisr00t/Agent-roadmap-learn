@@ -97,6 +97,7 @@ export interface ProjectData {
 // Filter types for search operations
 export interface TaskSearchFilters {
   projectId?: string;
+  userId?: string;
   status?: TaskStatus;
   priority?: TaskPriority;
   tags?: string[];

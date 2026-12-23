@@ -26,7 +26,7 @@ import { toPng } from 'html-to-image';
 import { getItem, removeItem, setItem, STORAGE_KEYS } from '../utils/storage.js';
 import TagBadge from './TagBadge.js';
 import TagSelector from './TagSelector.js';
-import { IconTree, IconCheck, IconLightning, IconPlus, IconClose, IconChevronRight, IconChevronLeft, IconCompass, IconOrbit, IconSettings, IconSparkles } from './Icons.js';
+import { IconTree, IconCheck, IconPlus, IconClose, IconChevronRight, IconChevronLeft, IconCompass, IconOrbit, IconSettings, IconSparkles } from './Icons.js';
 import { useFeedback } from './FeedbackProvider.js';
 import { BranchHorizonView } from './BranchHorizonView.js';
 import { SolarObservatoryView } from './SolarObservatoryView.js';

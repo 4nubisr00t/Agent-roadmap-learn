@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { AISettingsState } from './AISettingsModal.js';
 import { UserDocumentSummary } from './DocumentManagerModal.js';
-import { IconSparkles, IconClose, IconBook, IconLightning, IconCheck } from '../Icons.js';
+import { IconSparkles, IconClose } from '../Icons.js';
 
 interface AIRoadmapGeneratorModalProps {
   isOpen: boolean;

@@ -36,29 +36,56 @@ export interface UserDocumentSummary {
   updatedAt: string;
 }
 
+const MAX_CHUNKS = 200;
+
+const ALLOWED_EXTENSIONS = new Set([
+  'pdf', 'txt', 'md', 'markdown', 'json', 'yaml', 'yml', 'csv',
+  'js', 'ts', 'jsx', 'tsx', 'c', 'cpp', 'h', 'hpp', 'py', 'java',
+  'go', 'rs', 'sql', 'sh', 'html', 'css', 'xml', 'epub', 'docx',
+]);
+
+export function sanitizeFileExtension(rawExt?: string): string {
+  const cleaned = (rawExt || 'txt').toLowerCase().replace(/^\./, '').trim();
+  if (!/^[a-z0-9]{1,10}$/.test(cleaned) || !ALLOWED_EXTENSIONS.has(cleaned)) {
+    throw new Error(`不支持的文件扩展名: ${rawExt || ''}`);
+  }
+  return cleaned;
+}
+
 export class DocumentService {
   private baseDocsDir: string;
 
-  constructor() {
+  constructor(baseDocsDir?: string) {
     const storageDir = getStorageDir();
-    this.baseDocsDir = path.join(path.dirname(storageDir), 'documents');
+    this.baseDocsDir = baseDocsDir ?? path.join(path.dirname(storageDir), 'documents');
   }
 
-  private getTempChunkDir(uploadId: string): string {
+  private getTempChunkDir(userId: string, uploadId: string): string {
+    const safeUserId = userId.replace(/[^a-zA-Z0-9_-]/g, '_');
     const safeUploadId = uploadId.replace(/[^a-zA-Z0-9_-]/g, '_');
-    return path.join(this.baseDocsDir, 'temp_chunks', safeUploadId);
+    return path.join(this.baseDocsDir, 'temp_chunks', safeUserId, safeUploadId);
   }
 
   async saveChunk(
     uploadId: string,
     chunkIndex: number,
     totalChunks: number,
-    chunkBuffer: Buffer
+    chunkBuffer: Buffer,
+    userId: string = 'local'
   ): Promise<{ received: number; chunkIndex: number; totalChunks: number }> {
-    if (!uploadId || chunkIndex < 0 || totalChunks <= 0 || !chunkBuffer) {
-      throw new Error('分片上传参数不完整');
+    if (
+      !uploadId ||
+      !Number.isInteger(chunkIndex) ||
+      !Number.isInteger(totalChunks) ||
+      totalChunks <= 0 ||
+      totalChunks > MAX_CHUNKS ||
+      chunkIndex < 0 ||
+      chunkIndex >= totalChunks ||
+      !chunkBuffer
+    ) {
+      throw new Error('分片上传参数无效或超出允许范围');
     }
-    const tempDir = this.getTempChunkDir(uploadId);
+    const tempDir = this.getTempChunkDir(userId, uploadId);
     await ensureDir(tempDir);
 
     const chunkPath = path.join(tempDir, `chunk_${chunkIndex}`);
@@ -88,7 +115,11 @@ export class DocumentService {
       throw new Error('未提供有效用户身份');
     }
     const { uploadId, totalChunks, originalName, fileType } = input;
-    const tempDir = this.getTempChunkDir(uploadId);
+    if (!Number.isInteger(totalChunks) || totalChunks <= 0 || totalChunks > MAX_CHUNKS) {
+      throw new Error('分片总数无效或超出允许上限');
+    }
+    const cleanExt = sanitizeFileExtension(fileType || 'pdf');
+    const tempDir = this.getTempChunkDir(userId, uploadId);
     if (!fs.existsSync(tempDir)) {
       throw new Error('上传分片会话已失效或分片目录不存在');
     }
@@ -106,7 +137,6 @@ export class DocumentService {
 
     const docId = `doc_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const now = new Date().toISOString();
-    const cleanExt = (fileType || 'pdf').toLowerCase().replace(/^\./, '');
     const rawFilePath = path.join(userDir, `${docId}_raw.${cleanExt}`);
 
     // Stream merge chunks into final file
@@ -327,8 +357,8 @@ export class DocumentService {
 
     // Persist raw physical file on disk for sandbox and deep book decomposition
     let rawFilePath: string | undefined = undefined;
+    const cleanExt = sanitizeFileExtension(input.fileType || 'txt');
     try {
-      const cleanExt = (input.fileType || 'txt').toLowerCase().replace(/^\./, '');
       rawFilePath = path.join(userDir, `${docId}_raw.${cleanExt}`);
       if (input.buffer) {
         await fs.promises.writeFile(rawFilePath, input.buffer);

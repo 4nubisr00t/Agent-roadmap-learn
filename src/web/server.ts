@@ -127,8 +127,17 @@ export function createServer(port: number = 7860): Promise<Server> {
   return new Promise((resolve, reject) => {
     const app = express();
 
-    app.use(express.json({ limit: '50mb' }));
-    app.use(express.urlencoded({ limit: '50mb', extended: true }));
+    app.use(express.json({ limit: '10mb' }));
+    app.use(express.urlencoded({ limit: '10mb', extended: true }));
+
+    const requireAuthMode = process.env.REQUIRE_AUTH === 'true';
+
+    function maskApiKey(key?: string): string {
+      const trimmed = (key || '').trim();
+      if (!trimmed) return '';
+      if (trimmed.length <= 4) return '****';
+      return `****${trimmed.slice(-4)}`;
+    }
 
     function getAuthUser(req: express.Request): { id: string; username: string } | null {
       const authHeader = req.headers.authorization;
@@ -137,6 +146,51 @@ export function createServer(port: number = 7860): Promise<Server> {
       }
       const token = authHeader.slice(7).trim();
       return authService.verifyToken(token);
+    }
+
+    /**
+     * Enforce multi-tenant access for project-scoped routes while preserving
+     * local-only unowned project workflows when REQUIRE_AUTH !== 'true'.
+     */
+    async function requireProjectAccess(
+      req: express.Request,
+      res: express.Response,
+      projectId: string | undefined
+    ): Promise<boolean> {
+      if (!projectId) {
+        res.status(400).json({ error: '缺少 projectId' });
+        return false;
+      }
+      const user = getAuthUser(req);
+      if (requireAuthMode && !user) {
+        res.status(401).json({ error: '未登录或登录已过期' });
+        return false;
+      }
+      const project = await storage.readProject(projectId);
+      if (!project) {
+        res.status(404).json({ error: 'Project not found' });
+        return false;
+      }
+      if (project.project.userId) {
+        if (!user) {
+          res.status(401).json({ error: '此项目受保护，请先登录' });
+          return false;
+        }
+        if (project.project.userId !== user.id) {
+          res.status(403).json({ error: '无权访问此项目' });
+          return false;
+        }
+      }
+      return true;
+    }
+
+    function requireAiAccess(req: express.Request, res: express.Response): boolean {
+      const user = getAuthUser(req);
+      if (requireAuthMode && !user) {
+        res.status(401).json({ error: '请先登录以使用 AI 功能' });
+        return false;
+      }
+      return true;
     }
 
     // ==========================================
@@ -186,6 +240,7 @@ export function createServer(port: number = 7860): Promise<Server> {
     });
 
     app.post('/api/ai/test', async (req, res) => {
+      if (!requireAiAccess(req, res)) return;
       try {
         const result = await aiService.testConnection(req.body);
         res.json(result);
@@ -195,6 +250,7 @@ export function createServer(port: number = 7860): Promise<Server> {
     });
 
     app.post('/api/ai/models', async (req, res) => {
+      if (!requireAiAccess(req, res)) return;
       try {
         const result = await aiService.fetchModels(req.body);
         res.json(result);
@@ -230,7 +286,7 @@ export function createServer(port: number = 7860): Promise<Server> {
         model: 'deepseek-chat',
       },
     });
-    const defaultDualConfig = defaultAIConfig;
+
 
     const cleanMarkdownFence = (text: string): string => {
       let c = text.trim();
@@ -373,10 +429,30 @@ export function createServer(port: number = 7860): Promise<Server> {
           }
         }
 
+        const rawKey = savedConfig.apiKey || '';
+        const maskedConfig = {
+          ...savedConfig,
+          apiKey: '',
+          hasApiKey: Boolean(rawKey),
+          apiKeyMasked: maskApiKey(rawKey),
+          mentorEngine: {
+            ...savedConfig.mentorEngine,
+            apiKey: '',
+            hasApiKey: Boolean(savedConfig.mentorEngine?.apiKey),
+            apiKeyMasked: maskApiKey(savedConfig.mentorEngine?.apiKey),
+          },
+          buildEngine: {
+            ...savedConfig.buildEngine,
+            apiKey: '',
+            hasApiKey: Boolean(savedConfig.buildEngine?.apiKey),
+            apiKeyMasked: maskApiKey(savedConfig.buildEngine?.apiKey),
+          },
+        };
+
         res.json({
           success: true,
           data: {
-            config: savedConfig,
+            config: maskedConfig,
             serverKeys,
           },
         });
@@ -421,13 +497,20 @@ export function createServer(port: number = 7860): Promise<Server> {
           updatedAt: new Date().toISOString(),
         };
         fs.writeFileSync(getAiConfigFile(user.id), JSON.stringify(merged, null, 2), 'utf-8');
-        res.json({ success: true, data: { config: merged, serverKeys: aiService.getServerKeyStatus() } });
+        const maskedMerged = {
+          ...merged,
+          apiKey: '',
+          hasApiKey: Boolean(merged.apiKey),
+          apiKeyMasked: maskApiKey(merged.apiKey),
+        };
+        res.json({ success: true, data: { config: maskedMerged, serverKeys: aiService.getServerKeyStatus() } });
       } catch (error) {
         res.status(500).json({ success: false, error: (error as Error).message });
       }
     });
 
     app.post('/api/ai/chat', async (req, res) => {
+      if (!requireAiAccess(req, res)) return;
       try {
         const { projectId, taskId, messages, ...restBody } = req.body || {};
         let enrichedMessages = Array.isArray(messages) ? [...messages] : [];
@@ -537,6 +620,16 @@ export function createServer(port: number = 7860): Promise<Server> {
           return;
         }
 
+        const projectData = await storage.readProject(projectId);
+        if (!projectData) {
+          res.status(404).json({ error: '未找到目标项目' });
+          return;
+        }
+        if (projectData.project.userId && projectData.project.userId !== user.id) {
+          res.status(403).json({ error: '无权操作其他用户的学习项目' });
+          return;
+        }
+
         const taskResult = await TaskService.get(projectId, taskId);
         if (!taskResult.success || !taskResult.data) {
           res.status(404).json({ error: (taskResult as any).error || '未找到目标学习节点' });
@@ -545,9 +638,6 @@ export function createServer(port: number = 7860): Promise<Server> {
 
         const task = taskResult.data;
         const materialSnippets = await collectTaskMaterialSnippets(user.id, projectId, task, documentIds);
-
-        // Get project info
-        const projectData = await storage.readProject(projectId);
         const projectTopic = projectData?.project?.name || '专属学习技能树';
 
         const persistAndSync = async (rawDescription: string) => {
@@ -636,6 +726,7 @@ export function createServer(port: number = 7860): Promise<Server> {
     // AI Explain Highlight / Annotation
     // ==========================================
     app.post('/api/ai/explain-annotation', async (req, res) => {
+      if (!requireAiAccess(req, res)) return;
       try {
         const {
           selectedText,
@@ -644,7 +735,6 @@ export function createServer(port: number = 7860): Promise<Server> {
           contextText,
           intent,
           projectId,
-          taskId,
           provider,
           baseUrl,
           apiKey,
@@ -767,10 +857,17 @@ export function createServer(port: number = 7860): Promise<Server> {
       }
     });
 
+    const uploadTempDir = path.join(os.tmpdir(), 'roadmap-skill-uploads');
+    if (!fs.existsSync(uploadTempDir)) {
+      fs.mkdirSync(uploadTempDir, { recursive: true });
+    }
     const uploadHandler = multer({
-      storage: multer.memoryStorage(),
+      storage: multer.diskStorage({
+        destination: (_req, _file, cb) => cb(null, uploadTempDir),
+        filename: (_req, _file, cb) => cb(null, `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`),
+      }),
       limits: {
-        fileSize: 100 * 1024 * 1024, // 100MB
+        fileSize: 100 * 1024 * 1024, // 100MB on disk, not RAM
       },
     });
 
@@ -806,13 +903,19 @@ export function createServer(port: number = 7860): Promise<Server> {
           }
         }
 
+        const fileBuffer = file.buffer ?? (file.path ? await fs.promises.readFile(file.path) : undefined);
+        if (!fileBuffer) {
+          res.status(400).json({ error: '未能读取上传文件数据' });
+          return;
+        }
+
         const doc = await documentService.create(user.id, {
           projectId: projectId || undefined,
           projectName: projectName || undefined,
           title: finalTitle,
           originalName,
           fileType: ext,
-          buffer: file.buffer,
+          buffer: fileBuffer,
           tags: parsedTags,
         });
 
@@ -820,6 +923,10 @@ export function createServer(port: number = 7860): Promise<Server> {
       } catch (error) {
         console.error('Document upload error:', error);
         res.status(400).json({ error: (error as Error).message });
+      } finally {
+        if (req.file?.path) {
+          fs.promises.unlink(req.file.path).catch(() => {});
+        }
       }
     });
 
@@ -847,11 +954,21 @@ export function createServer(port: number = 7860): Promise<Server> {
           return;
         }
 
-        const result = await documentService.saveChunk(uploadId, chunkIndex, totalChunks, chunkFile.buffer);
+        const chunkBuffer = chunkFile.buffer ?? (chunkFile.path ? await fs.promises.readFile(chunkFile.path) : undefined);
+        if (!chunkBuffer) {
+          res.status(400).json({ error: '分片数据读取失败' });
+          return;
+        }
+
+        const result = await documentService.saveChunk(uploadId, chunkIndex, totalChunks, chunkBuffer, user.id);
         res.json({ success: true, ...result });
       } catch (error) {
         console.error('Chunk upload error:', error);
-        res.status(500).json({ error: (error as Error).message });
+        res.status(400).json({ error: (error as Error).message });
+      } finally {
+        if (req.file?.path) {
+          fs.promises.unlink(req.file.path).catch(() => {});
+        }
       }
     });
 
@@ -1244,6 +1361,16 @@ export function createServer(port: number = 7860): Promise<Server> {
       }
     });
 
+    app.use('/api/projects/:projectId/dependency-views', async (req, res, next) => {
+      if (!(await requireProjectAccess(req, res, req.params.projectId))) return;
+      next();
+    });
+
+    app.use('/api/projects/:projectId/tags', async (req, res, next) => {
+      if (!(await requireProjectAccess(req, res, req.params.projectId))) return;
+      next();
+    });
+
     app.get('/api/projects/:projectId/dependency-views', async (req, res) => {
       try {
         const result = await dependencyViewService.list(req.params.projectId);
@@ -1442,7 +1569,12 @@ export function createServer(port: number = 7860): Promise<Server> {
 
     app.get('/api/tasks', async (req, res) => {
       try {
-        const filters: Record<string, unknown> = { ...req.query };
+        const user = getAuthUser(req);
+        if (requireAuthMode && !user) {
+          res.status(401).json({ error: '未登录或登录已过期' });
+          return;
+        }
+        const filters: Record<string, unknown> = { ...req.query, userId: user?.id };
 
         // Convert includeCompleted from string to boolean
         if (filters.includeCompleted !== undefined) {
@@ -1459,7 +1591,9 @@ export function createServer(port: number = 7860): Promise<Server> {
     // ==========================================
     // Annotations & Questions APIs for Agent Pairing
     // ==========================================
-    const notesDir = path.resolve('e:/Learn/notes');
+    const notesDir = process.env.NOTES_DIR
+      ? path.resolve(process.env.NOTES_DIR)
+      : path.join(aiConfigDir, 'notes');
     const annotationsFile = path.join(notesDir, 'user_annotations.json');
     const annotationsMdFile = path.join(notesDir, '我的学习批注与疑问.md');
 
@@ -1511,6 +1645,10 @@ export function createServer(port: number = 7860): Promise<Server> {
     app.get('/api/annotations', (req, res) => {
       try {
         const user = getAuthUser(req);
+        if (requireAuthMode && !user) {
+          res.status(401).json({ error: '未登录或登录已过期' });
+          return;
+        }
         let list = loadAnnotations();
         if (user) {
           list = list.filter((item: any) => !item.userId || item.userId === user.id);
@@ -1526,6 +1664,10 @@ export function createServer(port: number = 7860): Promise<Server> {
     app.post('/api/annotations', (req, res) => {
       try {
         const user = getAuthUser(req);
+        if (requireAuthMode && !user) {
+          res.status(401).json({ error: '未登录或登录已过期' });
+          return;
+        }
         const { taskId, taskTitle, selectedText, comment, aiResponse, aiStatus } = req.body;
         if (!selectedText) {
           res.status(400).json({ error: 'selectedText is required' });
@@ -1610,10 +1752,12 @@ export function createServer(port: number = 7860): Promise<Server> {
       try {
         const user = getAuthUser(req);
         const { projectId, ...updateData } = req.body;
+        if (!(await requireProjectAccess(req, res, projectId))) return;
         const project = await storage.updateProject(projectId, updateData, user?.id);
         res.json({ success: true, data: project });
       } catch (error) {
-        res.status(500).json({ error: (error as Error).message });
+        const msg = (error as Error).message;
+        res.status(msg.includes('无权') ? 403 : 500).json({ error: msg });
       }
     });
 
@@ -1621,16 +1765,19 @@ export function createServer(port: number = 7860): Promise<Server> {
       try {
         const user = getAuthUser(req);
         const { projectId } = req.query;
+        if (!(await requireProjectAccess(req, res, projectId as string))) return;
         await storage.deleteProject(projectId as string, user?.id);
         res.json({ success: true });
       } catch (error) {
-        res.status(500).json({ error: (error as Error).message });
+        const msg = (error as Error).message;
+        res.status(msg.includes('无权') ? 403 : 500).json({ error: msg });
       }
     });
 
     app.post('/api/tasks', async (req, res) => {
       try {
         const { projectId, ...taskData } = req.body;
+        if (!(await requireProjectAccess(req, res, projectId))) return;
         const result = await TaskService.create(projectId, taskData);
         if (!result.success) {
           const statusCode = result.code === 'NOT_FOUND' ? 404 : 400;
@@ -1646,6 +1793,7 @@ export function createServer(port: number = 7860): Promise<Server> {
     app.put('/api/tasks', async (req, res) => {
       try {
         const { projectId, taskId, ...updateData } = req.body;
+        if (!(await requireProjectAccess(req, res, projectId))) return;
         const result = await TaskService.update(projectId, taskId, updateData);
         if (!result.success) {
           const statusCode = result.code === 'NOT_FOUND' ? 404 : 400;
@@ -1673,6 +1821,7 @@ export function createServer(port: number = 7860): Promise<Server> {
     app.delete('/api/tasks', async (req, res) => {
       try {
         const { projectId, taskId } = req.query;
+        if (!(await requireProjectAccess(req, res, projectId as string))) return;
         const result = await TaskService.delete(projectId as string, taskId as string);
         if (!result.success) {
           const statusCode = result.code === 'NOT_FOUND' ? 404 : 400;
@@ -1688,7 +1837,11 @@ export function createServer(port: number = 7860): Promise<Server> {
     // ==========================================
     // Obsidian Vault & Syncthing Integration APIs
     // ==========================================
-    app.get('/api/vault/status', (_req, res) => {
+    app.get('/api/vault/status', (req, res) => {
+      if (requireAuthMode && !getAuthUser(req)) {
+        res.status(401).json({ available: false, error: '未登录或登录已过期' });
+        return;
+      }
       try {
         const status = vaultService.getStatus();
         res.json(status);
@@ -1704,6 +1857,7 @@ export function createServer(port: number = 7860): Promise<Server> {
           res.status(400).json({ success: false, error: '缺少 projectId 或 taskId' });
           return;
         }
+        if (!(await requireProjectAccess(req, res, projectId))) return;
 
         const projectData = await storage.readProject(projectId);
         if (!projectData?.project) {
@@ -1760,6 +1914,7 @@ export function createServer(port: number = 7860): Promise<Server> {
           res.status(400).json({ success: false, error: '缺少 projectId' });
           return;
         }
+        if (!(await requireProjectAccess(req, res, projectId))) return;
 
         const projectData = await storage.readProject(projectId);
         if (!projectData?.project) {
@@ -1795,6 +1950,7 @@ export function createServer(port: number = 7860): Promise<Server> {
           res.status(400).json({ exists: false, error: '缺少参数' });
           return;
         }
+        if (!(await requireProjectAccess(req, res, projectId as string))) return;
 
         const projectData = await storage.readProject(projectId as string);
         if (!projectData?.project) {
@@ -1875,13 +2031,24 @@ export function createServer(port: number = 7860): Promise<Server> {
       }
     });
 
-    app.get('/api/backup', async (_req, res) => {
+    app.get('/api/backup', async (req, res) => {
       try {
+        const user = getAuthUser(req);
+        if (requireAuthMode && !user) {
+          res.status(401).json({ error: '未登录或登录已过期' });
+          return;
+        }
         const backup = await storage.exportAllData();
+        const filteredProjects = backup.projects.filter((p) => {
+          if (p.project.userId) {
+            return Boolean(user && p.project.userId === user.id);
+          }
+          return !requireAuthMode;
+        });
         const filename = `roadmap-skill-backup-${new Date().toISOString().split('T')[0]}.json`;
         res.setHeader('Content-Type', 'application/json');
         res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-        res.json(backup);
+        res.json({ ...backup, projects: filteredProjects });
       } catch (error) {
         res.status(500).json({ error: (error as Error).message });
       }
@@ -1889,7 +2056,28 @@ export function createServer(port: number = 7860): Promise<Server> {
 
     app.post('/api/backup', async (req, res) => {
       try {
-        const result = await storage.importAllData(req.body);
+        const user = getAuthUser(req);
+        if (requireAuthMode && !user) {
+          res.status(401).json({ error: '未登录或登录已过期' });
+          return;
+        }
+        const incoming = req.body;
+        if (Array.isArray(incoming?.projects)) {
+          for (const proj of incoming.projects) {
+            const id = proj?.project?.id;
+            if (!id || typeof id !== 'string') continue;
+            try {
+              const existing = await storage.readProject(id);
+              if (existing?.project.userId && existing.project.userId !== user?.id) {
+                res.status(403).json({ success: false, error: '无权覆盖其他用户的项目备份' });
+                return;
+              }
+            } catch {
+              // Invalid project IDs are handled and reported by storage.importAllData
+            }
+          }
+        }
+        const result = await storage.importAllData(incoming);
         res.json(result);
       } catch (error) {
         res.status(400).json({

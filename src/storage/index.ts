@@ -320,6 +320,11 @@ export class ProjectStorage {
           continue;
         }
 
+        // Multi-tenant isolation: never leak tasks belonging to another user's project
+        if (data.project.userId && data.project.userId !== filters.userId) {
+          continue;
+        }
+
         for (const task of data.tasks) {
           // Apply filters
           if (filters.status && task.status !== filters.status) {

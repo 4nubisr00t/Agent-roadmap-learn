@@ -9,7 +9,6 @@ import {
   IconArrowUpRight,
   IconEye,
   IconEyeOff,
-  IconRefresh,
 } from '../Icons.js';
 
 export interface AIProviderPreset {
