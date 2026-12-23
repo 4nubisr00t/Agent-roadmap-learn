@@ -278,7 +278,7 @@ export function createServer(port: number = 7860): Promise<Server> {
       providerId: 'deepseek',
       baseUrl: 'https://api.deepseek.com/v1',
       apiKey: '',
-      model: 'deepseek-chat',
+      model: process.env.DEFAULT_MODEL || process.env.AI_MODEL || '',
       temperature: 0.7,
       maxTokens: 4096,
       systemPromptPreset: 'mentor',

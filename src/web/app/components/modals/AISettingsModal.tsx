@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   IconSettings,
   IconClose,
@@ -10,6 +10,7 @@ import {
   IconEye,
   IconEyeOff,
 } from '../Icons.js';
+import { apiFetch, isAbortError } from '../../api/client.js';
 
 export interface AIProviderPreset {
   id: string;
@@ -17,6 +18,7 @@ export interface AIProviderPreset {
   code: string;
   tag: string;
   baseUrl: string;
+  apiFormat?: 'openai' | 'gemini' | 'ollama';
   defaultModel: string;
   models: string[];
   description: string;
@@ -68,9 +70,10 @@ export const BUILTIN_PRESETS: AIProviderPreset[] = [
     code: 'DS',
     tag: '官方直连',
     baseUrl: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-chat',
-    models: ['deepseek-chat', 'deepseek-reasoner'],
-    description: '深度求索官方接口，推理与代码实战表现卓越，超高性价比（DeepSeek-V3 / R1）。',
+    apiFormat: 'openai',
+    defaultModel: '',
+    models: [],
+    description: '深度求索官方接口，填入密钥后自动拉取最新可用模型列表。',
     needApiKey: true,
     websiteUrl: 'https://platform.deepseek.com',
     apiKeyPlaceholder: 'sk-...',
@@ -81,9 +84,10 @@ export const BUILTIN_PRESETS: AIProviderPreset[] = [
     code: 'GEMINI',
     tag: '超长上下文',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
-    defaultModel: 'gemini-2.5-flash',
-    models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash', 'gemini-1.5-pro'],
-    description: 'Google 官方 OpenAI 兼容端点，毫秒级流式响应，支持百万级超长教材上下文。',
+    apiFormat: 'gemini',
+    defaultModel: '',
+    models: [],
+    description: 'Google 官方端点，填入密钥后自动从服务端拉取最新模型列表。',
     needApiKey: true,
     websiteUrl: 'https://aistudio.google.com',
     apiKeyPlaceholder: 'AIzaSy...',
@@ -94,9 +98,10 @@ export const BUILTIN_PRESETS: AIProviderPreset[] = [
     code: 'OAI',
     tag: '行业基准',
     baseUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-4o',
-    models: ['gpt-4o', 'gpt-4o-mini', 'o3-mini', 'o1', 'gpt-4-turbo'],
-    description: '全球大模型行业标杆，逻辑推导与复杂指令遵循能力强劲。',
+    apiFormat: 'openai',
+    defaultModel: '',
+    models: [],
+    description: 'OpenAI 官方接口，填入密钥后动态获取可用模型列表。',
     needApiKey: true,
     websiteUrl: 'https://platform.openai.com',
     apiKeyPlaceholder: 'sk-...',
@@ -107,13 +112,10 @@ export const BUILTIN_PRESETS: AIProviderPreset[] = [
     code: 'CLAUDE',
     tag: '学术与代码',
     baseUrl: 'https://api.anthropic.com/v1',
-    defaultModel: 'claude-3-7-sonnet-20250219',
-    models: [
-      'claude-3-7-sonnet-20250219',
-      'claude-3-5-sonnet-20241022',
-      'claude-3-5-haiku-20241022',
-    ],
-    description: 'Anthropic 前沿旗舰模型，擅长超长代码审阅与严谨数理推导。',
+    apiFormat: 'openai',
+    defaultModel: '',
+    models: [],
+    description: 'Anthropic 官方接口，填入密钥后动态获取可用模型列表。',
     needApiKey: true,
     websiteUrl: 'https://console.anthropic.com',
     apiKeyPlaceholder: 'sk-ant-...',
@@ -124,14 +126,10 @@ export const BUILTIN_PRESETS: AIProviderPreset[] = [
     code: 'SILICON',
     tag: '国内高并发',
     baseUrl: 'https://api.siliconflow.cn/v1',
-    defaultModel: 'deepseek-ai/DeepSeek-V3',
-    models: [
-      'deepseek-ai/DeepSeek-V3',
-      'deepseek-ai/DeepSeek-R1',
-      'Qwen/Qwen2.5-72B-Instruct',
-      'Qwen/Qwen2.5-Coder-32B-Instruct',
-    ],
-    description: '国内高并发大模型聚合平台，稳定免翻墙，提供多规格 DeepSeek 与 Qwen 系列。',
+    apiFormat: 'openai',
+    defaultModel: '',
+    models: [],
+    description: '国内高并发大模型聚合平台，填入密钥后动态拉取全部可用模型。',
     needApiKey: true,
     websiteUrl: 'https://siliconflow.cn',
     apiKeyPlaceholder: 'sk-...',
@@ -142,9 +140,10 @@ export const BUILTIN_PRESETS: AIProviderPreset[] = [
     code: 'KIMI',
     tag: '长文研读',
     baseUrl: 'https://api.moonshot.cn/v1',
-    defaultModel: 'moonshot-v1-8k',
-    models: ['moonshot-v1-8k', 'moonshot-v1-32k', 'moonshot-v1-128k'],
-    description: '专精超长文本理解与中文多轮伴学，擅长整本教材深度解构。',
+    apiFormat: 'openai',
+    defaultModel: '',
+    models: [],
+    description: '专精超长文本理解与中文多轮伴学，填入密钥后动态获取模型列表。',
     needApiKey: true,
     websiteUrl: 'https://platform.moonshot.cn',
     apiKeyPlaceholder: 'sk-...',
@@ -155,9 +154,10 @@ export const BUILTIN_PRESETS: AIProviderPreset[] = [
     code: 'GLM',
     tag: '自主基座',
     baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-    defaultModel: 'glm-4-flash',
-    models: ['glm-4-flash', 'glm-4-plus', 'glm-4-air', 'glm-4-long'],
-    description: '清华智谱国产自主可控基座大模型，中文知识面广。',
+    apiFormat: 'openai',
+    defaultModel: '',
+    models: [],
+    description: '清华智谱大模型平台，填入密钥后动态获取可用模型列表。',
     needApiKey: true,
     websiteUrl: 'https://open.bigmodel.cn',
     apiKeyPlaceholder: 'key.secret',
@@ -168,15 +168,10 @@ export const BUILTIN_PRESETS: AIProviderPreset[] = [
     code: 'ROUTER',
     tag: '全球路由',
     baseUrl: 'https://openrouter.ai/api/v1',
-    defaultModel: 'deepseek/deepseek-chat',
-    models: [
-      'deepseek/deepseek-chat',
-      'deepseek/deepseek-r1',
-      'anthropic/claude-3.5-sonnet',
-      'openai/gpt-4o',
-      'google/gemini-2.0-flash-exp:free',
-    ],
-    description: '全球主流多模型统一 API 路由，一键调用各类前沿大模型。',
+    apiFormat: 'openai',
+    defaultModel: '',
+    models: [],
+    description: '全球主流多模型统一 API 路由，实时拉取全量可用模型。',
     needApiKey: true,
     websiteUrl: 'https://openrouter.ai',
     apiKeyPlaceholder: 'sk-or-...',
@@ -187,9 +182,10 @@ export const BUILTIN_PRESETS: AIProviderPreset[] = [
     code: 'OLLAMA',
     tag: '离线免密',
     baseUrl: 'http://localhost:11434/v1',
-    defaultModel: 'deepseek-r1:8b',
-    models: ['deepseek-r1:8b', 'qwen2.5-coder:7b', 'llama3.3:latest'],
-    description: '本地私有化部署，数据物理隔绝不出本机，完全免费且无需 API Key。',
+    apiFormat: 'ollama',
+    defaultModel: '',
+    models: [],
+    description: '本地私有化部署，自动读取本机 Ollama /api/tags 已拉取模型，无需 API Key。',
     needApiKey: false,
     websiteUrl: 'https://ollama.com',
     apiKeyPlaceholder: '本地无需密钥',
@@ -200,9 +196,10 @@ export const BUILTIN_PRESETS: AIProviderPreset[] = [
     code: 'GATEWAY',
     tag: '可选托管',
     baseUrl: 'https://api.anubisroot.top/v1',
-    defaultModel: 'deepseek-chat',
-    models: ['deepseek-chat', 'deepseek-reasoner'],
-    description: '可选的主机托管 OpenAI 兼容网关，支持自定义模型 ID（需配置环境变量 ANUBIS_GATEWAY_KEY）。',
+    apiFormat: 'openai',
+    defaultModel: '',
+    models: [],
+    description: '可选的主机托管 OpenAI 兼容网关，实时拉取可用模型（需配置环境变量 ANUBIS_GATEWAY_KEY）。',
     needApiKey: true,
     websiteUrl: 'https://api.anubisroot.top',
     apiKeyPlaceholder: '由 ANUBIS_GATEWAY_KEY 注入',
@@ -213,9 +210,10 @@ export const BUILTIN_PRESETS: AIProviderPreset[] = [
     code: 'VERTEX',
     tag: '云端直通',
     baseUrl: 'https://aiplatform.googleapis.com/v1/publishers/google/models',
-    defaultModel: 'gemini-2.5-flash',
-    models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
-    description: 'Google Cloud Vertex AI 原生通道，支持超长上下文与流式响应。',
+    apiFormat: 'gemini',
+    defaultModel: '',
+    models: [],
+    description: 'Google Cloud Vertex AI 原生通道，支持实时拉取或手动输入模型 ID。',
     needApiKey: true,
     websiteUrl: 'https://console.cloud.google.com/vertex-ai',
     apiKeyPlaceholder: 'AQ....',
@@ -226,6 +224,7 @@ export const BUILTIN_PRESETS: AIProviderPreset[] = [
     code: 'CUSTOM',
     tag: '自由配置',
     baseUrl: '',
+    apiFormat: 'openai',
     defaultModel: '',
     models: [],
     description: '支持任何符合 OpenAI 规范的私有部署网关、OneAPI、NewAPI 或自定义中转站。',
@@ -238,7 +237,7 @@ export const DEFAULT_AI_CONFIG: AISettingsState = {
   providerId: 'deepseek',
   baseUrl: 'https://api.deepseek.com/v1',
   apiKey: '',
-  model: 'deepseek-chat',
+  model: '',
   temperature: 0.7,
   maxTokens: 4096,
   systemPromptPreset: 'mentor',
@@ -304,47 +303,132 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({ isOpen, onClos
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [serverKeys, setServerKeys] = useState<{ vertex: boolean; anubis: boolean }>({
     vertex: false,
-    anubis: true,
+    anubis: false,
   });
+  const modelsAbortRef = useRef<AbortController | null>(null);
 
   const currentPreset = presets.find((p) => p.id === settings.providerId) || BUILTIN_PRESETS.find((p) => p.id === settings.providerId);
-
-  useEffect(() => {
-    if (isOpen) {
-      fetch('/api/ai/providers')
-        .then((res) => res.json())
-        .then((data) => {
-          if (Array.isArray(data?.data) && data.data.length > 0) {
-            setPresets(data.data);
-          }
-        })
-        .catch(() => {});
-
-      const token = localStorage.getItem('roadmap_auth_token');
-      fetch('/api/ai/config', {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      })
-        .then((res) => res.json())
-        .then((data) => {
-          if (data?.success && data.data) {
-            if (data.data.serverKeys) {
-              setServerKeys(data.data.serverKeys);
-            }
-            const hasLocal = Boolean(localStorage.getItem(userConfigKey) || localStorage.getItem('roadmap_ai_config'));
-            if (!hasLocal && data.data.config) {
-              setSettings(normalizeSavedSettings(data.data.config));
-            }
-          }
-        })
-        .catch(() => {});
-    }
-  }, [isOpen, userConfigKey]);
-
-  if (!isOpen) return null;
 
   const isHostedByServer =
     (settings.providerId === 'vertex-gemini' && serverKeys.vertex) ||
     (settings.providerId === 'anubis-gateway' && serverKeys.anubis);
+
+  const fetchLiveModels = useCallback(
+    async (params: { providerId: string; baseUrl: string; apiKey: string }) => {
+      const trimmedBase = params.baseUrl.trim();
+      if (!trimmedBase) {
+        setFetchModelsMsg({ type: 'error', text: '请先填写接口服务地址 (Base URL)' });
+        return;
+      }
+
+      if (modelsAbortRef.current) {
+        modelsAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      modelsAbortRef.current = controller;
+
+      setIsFetchingModels(true);
+      setFetchModelsMsg(null);
+      try {
+        const data = await apiFetch<{ success: boolean; models?: string[]; error?: string }>(
+          '/api/ai/models',
+          {
+            method: 'POST',
+            signal: controller.signal,
+            json: {
+              provider: params.providerId,
+              baseUrl: trimmedBase,
+              apiKey: params.apiKey.trim(),
+            },
+          }
+        );
+
+        if (!data.success) {
+          throw new Error(data.error || '获取模型列表失败');
+        }
+
+        const models: string[] = Array.isArray(data.models) ? data.models : [];
+        setFetchedModels(models);
+        if (models.length === 0) {
+          setFetchModelsMsg({ type: 'error', text: '接口返回成功，但未发现可用模型，请手动输入模型 ID' });
+        } else {
+          setFetchModelsMsg({ type: 'success', text: `已实时拉取 ${models.length} 个可用模型` });
+        }
+      } catch (err: any) {
+        if (isAbortError(err)) return;
+        setFetchedModels([]);
+        setFetchModelsMsg({ type: 'error', text: err?.message || '获取模型列表失败' });
+      } finally {
+        if (modelsAbortRef.current === controller) {
+          setIsFetchingModels(false);
+        }
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!isOpen) {
+      if (modelsAbortRef.current) {
+        modelsAbortRef.current.abort();
+        modelsAbortRef.current = null;
+      }
+      return;
+    }
+
+    const controller = new AbortController();
+    apiFetch<{ success?: boolean; data?: AIProviderPreset[] }>('/api/ai/providers', {
+      signal: controller.signal,
+    })
+      .then((data) => {
+        if (Array.isArray(data?.data) && data.data.length > 0) {
+          setPresets(data.data);
+        }
+      })
+      .catch(() => {});
+
+    apiFetch<{
+      success?: boolean;
+      data?: { serverKeys?: { vertex: boolean; anubis: boolean }; config?: any };
+    }>('/api/ai/config', { signal: controller.signal })
+      .then((data) => {
+        if (data?.success && data.data) {
+          if (data.data.serverKeys) {
+            setServerKeys(data.data.serverKeys);
+          }
+          const hasLocal = Boolean(localStorage.getItem(userConfigKey) || localStorage.getItem('roadmap_ai_config'));
+          if (!hasLocal && data.data.config) {
+            setSettings(normalizeSavedSettings(data.data.config));
+          }
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      controller.abort();
+      if (modelsAbortRef.current) {
+        modelsAbortRef.current.abort();
+        modelsAbortRef.current = null;
+      }
+    };
+  }, [isOpen, userConfigKey]);
+
+  // Automatically fetch live model IDs when modal opens or provider switches and credentials are ready
+  useEffect(() => {
+    if (!isOpen) return;
+    const baseUrl = settings.baseUrl.trim();
+    if (!baseUrl) return;
+    const hasCredential = Boolean(settings.apiKey.trim()) || isHostedByServer || currentPreset?.needApiKey === false;
+    if (!hasCredential) return;
+
+    fetchLiveModels({
+      providerId: settings.providerId,
+      baseUrl,
+      apiKey: settings.apiKey,
+    });
+  }, [isOpen, settings.providerId, settings.baseUrl, isHostedByServer, currentPreset?.needApiKey, fetchLiveModels]);
+
+  if (!isOpen) return null;
 
   const handleProviderSelect = (newProviderId: string) => {
     const preset = presets.find((p) => p.id === newProviderId) || BUILTIN_PRESETS.find((p) => p.id === newProviderId);
@@ -360,8 +444,8 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({ isOpen, onClos
     setSettings((prev) => ({
       ...prev,
       providerId: newProviderId,
-      baseUrl: preset?.baseUrl || prev.baseUrl,
-      model: preset?.defaultModel || prev.model,
+      baseUrl: preset?.baseUrl || '',
+      model: '',
       apiKey: savedKey || (newProviderId === 'ollama' ? '' : prev.apiKey),
     }));
 
@@ -370,35 +454,12 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({ isOpen, onClos
     setFetchedModels([]);
   };
 
-  const handleFetchModels = async () => {
-    if (!settings.baseUrl.trim()) {
-      setFetchModelsMsg({ type: 'error', text: '请先填写接口服务地址 (Base URL)' });
-      return;
-    }
-    setIsFetchingModels(true);
-    setFetchModelsMsg(null);
-    try {
-      const res = await fetch('/api/ai/models', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          provider: settings.providerId,
-          baseUrl: settings.baseUrl.trim(),
-          apiKey: settings.apiKey.trim(),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || '获取模型列表失败');
-      }
-      const models: string[] = data.models || [];
-      setFetchedModels(models);
-      setFetchModelsMsg({ type: 'success', text: `成功获取 ${models.length} 个可用模型` });
-    } catch (err: any) {
-      setFetchModelsMsg({ type: 'error', text: err.message || '获取模型列表失败' });
-    } finally {
-      setIsFetchingModels(false);
-    }
+  const handleFetchModels = () => {
+    fetchLiveModels({
+      providerId: settings.providerId,
+      baseUrl: settings.baseUrl,
+      apiKey: settings.apiKey,
+    });
   };
 
   const handleTestConnection = async () => {
@@ -685,7 +746,7 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({ isOpen, onClos
                 ) : (
                   <>
                     <IconSparkles className="w-3 h-3 text-amber-400" />
-                    <span>在线拉取模型列表</span>
+                    <span>{fetchedModels.length > 0 ? '刷新模型列表' : '在线拉取模型列表'}</span>
                   </>
                 )}
               </button>
@@ -712,11 +773,19 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({ isOpen, onClos
               <div>
                 <input
                   type="text"
+                  list="ai-models-datalist"
                   value={settings.model}
                   onChange={(e) => setSettings({ ...settings, model: e.target.value })}
-                  placeholder="可自由输入任何自定义模型名称"
+                  placeholder="输入或搜索模型 ID（例如从右侧下拉选择）"
                   className="w-full px-3.5 py-2 text-xs font-mono bg-zinc-950 border border-zinc-700/80 rounded-xl focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 text-zinc-100 placeholder-zinc-600"
                 />
+                {fetchedModels.length > 0 && (
+                  <datalist id="ai-models-datalist">
+                    {fetchedModels.map((m) => (
+                      <option key={m} value={m} />
+                    ))}
+                  </datalist>
+                )}
               </div>
 
               <div>
@@ -726,21 +795,8 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({ isOpen, onClos
                     onChange={(e) => e.target.value && setSettings({ ...settings, model: e.target.value })}
                     className="w-full px-3 py-2 text-xs bg-zinc-950 border border-amber-500/50 rounded-xl focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 text-amber-300 font-bold"
                   >
-                    <option value="">快速选用在线拉取的模型...</option>
+                    <option value="">快速选用已拉取的模型...</option>
                     {fetchedModels.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
-                ) : currentPreset && currentPreset.models.length > 0 ? (
-                  <select
-                    value={currentPreset.models.includes(settings.model) ? settings.model : ''}
-                    onChange={(e) => e.target.value && setSettings({ ...settings, model: e.target.value })}
-                    className="w-full px-3 py-2 text-xs bg-zinc-950 border border-zinc-700/80 rounded-xl focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 text-zinc-200 font-medium"
-                  >
-                    <option value="">选用预设推荐模型...</option>
-                    {currentPreset.models.map((m) => (
                       <option key={m} value={m}>
                         {m}
                       </option>
@@ -748,7 +804,7 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({ isOpen, onClos
                   </select>
                 ) : (
                   <div className="flex items-center text-[11px] text-zinc-500 px-3 py-2 bg-zinc-950/50 rounded-xl border border-zinc-800">
-                    可直接在左侧输入模型名，或点右上角拉取
+                    {isFetchingModels ? '正在从供应商接口实时拉取...' : '填入密钥后自动拉取，或点右上角刷新'}
                   </div>
                 )}
               </div>

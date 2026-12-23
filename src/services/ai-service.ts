@@ -43,6 +43,7 @@ export interface AIProviderPreset {
   code: string;
   tag: string;
   baseUrl: string;
+  apiFormat?: 'openai' | 'gemini' | 'ollama';
   defaultModel: string;
   models: string[];
   description: string;
@@ -68,9 +69,10 @@ export const PRESET_PROVIDERS: AIProviderPreset[] = [
     code: 'DS',
     tag: '官方直连',
     baseUrl: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-chat',
-    models: ['deepseek-chat', 'deepseek-reasoner'],
-    description: '深度求索官方接口，推理与代码实战表现卓越，超高性价比（DeepSeek-V3 / R1）',
+    apiFormat: 'openai',
+    defaultModel: '',
+    models: [],
+    description: '深度求索官方接口，填入密钥后自动拉取最新可用模型列表',
     needApiKey: true,
     websiteUrl: 'https://platform.deepseek.com',
     apiKeyPlaceholder: 'sk-...',
@@ -81,9 +83,10 @@ export const PRESET_PROVIDERS: AIProviderPreset[] = [
     code: 'GEMINI',
     tag: '超长上下文',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
-    defaultModel: 'gemini-2.5-flash',
-    models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash', 'gemini-1.5-pro'],
-    description: 'Google 官方 OpenAI 兼容端点，毫秒级流式响应，支持百万级超长教材上下文',
+    apiFormat: 'gemini',
+    defaultModel: '',
+    models: [],
+    description: 'Google 官方端点，填入密钥后自动从服务端拉取最新模型列表',
     needApiKey: true,
     websiteUrl: 'https://aistudio.google.com',
     apiKeyPlaceholder: 'AIzaSy...',
@@ -94,9 +97,10 @@ export const PRESET_PROVIDERS: AIProviderPreset[] = [
     code: 'OAI',
     tag: '行业基准',
     baseUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-4o',
-    models: ['gpt-4o', 'gpt-4o-mini', 'o3-mini', 'o1', 'gpt-4-turbo'],
-    description: '全球大模型行业标杆，逻辑推导与复杂指令遵循能力强劲',
+    apiFormat: 'openai',
+    defaultModel: '',
+    models: [],
+    description: 'OpenAI 官方接口，填入密钥后动态获取可用模型列表',
     needApiKey: true,
     websiteUrl: 'https://platform.openai.com',
     apiKeyPlaceholder: 'sk-...',
@@ -107,13 +111,10 @@ export const PRESET_PROVIDERS: AIProviderPreset[] = [
     code: 'CLAUDE',
     tag: '学术与代码',
     baseUrl: 'https://api.anthropic.com/v1',
-    defaultModel: 'claude-3-7-sonnet-20250219',
-    models: [
-      'claude-3-7-sonnet-20250219',
-      'claude-3-5-sonnet-20241022',
-      'claude-3-5-haiku-20241022',
-    ],
-    description: 'Anthropic 前沿旗舰模型，擅长超长代码审阅与严谨数理推导',
+    apiFormat: 'openai',
+    defaultModel: '',
+    models: [],
+    description: 'Anthropic 官方接口，填入密钥后动态获取可用模型列表',
     needApiKey: true,
     websiteUrl: 'https://console.anthropic.com',
     apiKeyPlaceholder: 'sk-ant-...',
@@ -124,14 +125,10 @@ export const PRESET_PROVIDERS: AIProviderPreset[] = [
     code: 'SILICON',
     tag: '国内高并发',
     baseUrl: 'https://api.siliconflow.cn/v1',
-    defaultModel: 'deepseek-ai/DeepSeek-V3',
-    models: [
-      'deepseek-ai/DeepSeek-V3',
-      'deepseek-ai/DeepSeek-R1',
-      'Qwen/Qwen2.5-72B-Instruct',
-      'Qwen/Qwen2.5-Coder-32B-Instruct',
-    ],
-    description: '国内高并发大模型聚合平台，稳定免翻墙，提供多规格 DeepSeek 与 Qwen 系列',
+    apiFormat: 'openai',
+    defaultModel: '',
+    models: [],
+    description: '国内高并发大模型聚合平台，填入密钥后动态拉取全部可用模型',
     needApiKey: true,
     websiteUrl: 'https://siliconflow.cn',
     apiKeyPlaceholder: 'sk-...',
@@ -142,9 +139,10 @@ export const PRESET_PROVIDERS: AIProviderPreset[] = [
     code: 'KIMI',
     tag: '长文研读',
     baseUrl: 'https://api.moonshot.cn/v1',
-    defaultModel: 'moonshot-v1-8k',
-    models: ['moonshot-v1-8k', 'moonshot-v1-32k', 'moonshot-v1-128k'],
-    description: '专精超长文本理解与中文多轮伴学，擅长整本教材深度解构',
+    apiFormat: 'openai',
+    defaultModel: '',
+    models: [],
+    description: '专精超长文本理解与中文多轮伴学，填入密钥后动态获取模型列表',
     needApiKey: true,
     websiteUrl: 'https://platform.moonshot.cn',
     apiKeyPlaceholder: 'sk-...',
@@ -155,9 +153,10 @@ export const PRESET_PROVIDERS: AIProviderPreset[] = [
     code: 'GLM',
     tag: '自主基座',
     baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-    defaultModel: 'glm-4-flash',
-    models: ['glm-4-flash', 'glm-4-plus', 'glm-4-air', 'glm-4-long'],
-    description: '清华智谱国产自主可控基座大模型，中文知识面广',
+    apiFormat: 'openai',
+    defaultModel: '',
+    models: [],
+    description: '清华智谱大模型平台，填入密钥后动态获取可用模型列表',
     needApiKey: true,
     websiteUrl: 'https://open.bigmodel.cn',
     apiKeyPlaceholder: 'key.secret',
@@ -168,15 +167,10 @@ export const PRESET_PROVIDERS: AIProviderPreset[] = [
     code: 'ROUTER',
     tag: '全球路由',
     baseUrl: 'https://openrouter.ai/api/v1',
-    defaultModel: 'deepseek/deepseek-chat',
-    models: [
-      'deepseek/deepseek-chat',
-      'deepseek/deepseek-r1',
-      'anthropic/claude-3.5-sonnet',
-      'openai/gpt-4o',
-      'google/gemini-2.0-flash-exp:free',
-    ],
-    description: '全球主流多模型统一 API 路由，一键调用各类前沿大模型',
+    apiFormat: 'openai',
+    defaultModel: '',
+    models: [],
+    description: '全球主流多模型统一 API 路由，实时拉取全量可用模型',
     needApiKey: true,
     websiteUrl: 'https://openrouter.ai',
     apiKeyPlaceholder: 'sk-or-...',
@@ -187,9 +181,10 @@ export const PRESET_PROVIDERS: AIProviderPreset[] = [
     code: 'OLLAMA',
     tag: '离线免密',
     baseUrl: 'http://localhost:11434/v1',
-    defaultModel: 'deepseek-r1:8b',
-    models: ['deepseek-r1:8b', 'qwen2.5-coder:7b', 'llama3.3:latest'],
-    description: '本地私有化部署，数据物理隔绝不出本机，完全免费且无需 API Key',
+    apiFormat: 'ollama',
+    defaultModel: '',
+    models: [],
+    description: '本地私有化部署，自动读取本机 Ollama /api/tags 已拉取模型，无需 API Key',
     needApiKey: false,
     websiteUrl: 'https://ollama.com',
     apiKeyPlaceholder: '本地无需密钥',
@@ -200,9 +195,10 @@ export const PRESET_PROVIDERS: AIProviderPreset[] = [
     code: 'GATEWAY',
     tag: '可选托管',
     baseUrl: 'https://api.anubisroot.top/v1',
-    defaultModel: 'deepseek-chat',
-    models: ['deepseek-chat', 'deepseek-reasoner'],
-    description: '可选的主机托管 OpenAI 兼容网关，支持自定义模型 ID（需配置环境变量 ANUBIS_GATEWAY_KEY）',
+    apiFormat: 'openai',
+    defaultModel: '',
+    models: [],
+    description: '可选的主机托管 OpenAI 兼容网关，实时拉取可用模型（需配置环境变量 ANUBIS_GATEWAY_KEY）',
     needApiKey: true,
     websiteUrl: 'https://api.anubisroot.top',
     apiKeyPlaceholder: '由 ANUBIS_GATEWAY_KEY 注入',
@@ -213,9 +209,10 @@ export const PRESET_PROVIDERS: AIProviderPreset[] = [
     code: 'VERTEX',
     tag: '云端直通',
     baseUrl: 'https://aiplatform.googleapis.com/v1/publishers/google/models',
-    defaultModel: 'gemini-2.5-flash',
-    models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
-    description: 'Google Cloud Vertex AI 原生通道，支持超长上下文与流式响应',
+    apiFormat: 'gemini',
+    defaultModel: '',
+    models: [],
+    description: 'Google Cloud Vertex AI 原生通道，支持实时拉取或手动输入模型 ID',
     needApiKey: true,
     websiteUrl: 'https://console.cloud.google.com/vertex-ai',
     apiKeyPlaceholder: 'AQ....',
@@ -226,6 +223,7 @@ export const PRESET_PROVIDERS: AIProviderPreset[] = [
     code: 'CUSTOM',
     tag: '自由配置',
     baseUrl: '',
+    apiFormat: 'openai',
     defaultModel: '',
     models: [],
     description: '支持任何符合 OpenAI 规范的私有部署网关、OneAPI、NewAPI 或自定义中转站',
@@ -620,7 +618,7 @@ export class AIService {
       return {
         baseUrl: config.baseUrl || defaultGatewayUrl,
         apiKey: config.apiKey || ANUBIS_GATEWAY_KEY,
-        model: config.model || process.env.AI_MODEL || 'deepseek-chat',
+        model: config.model || process.env.DEFAULT_MODEL || process.env.AI_MODEL || '',
       };
     }
 
@@ -628,7 +626,7 @@ export class AIService {
     
     let baseUrl = config.baseUrl || preset?.baseUrl || '';
     let apiKey = config.apiKey || '';
-    let model = config.model || preset?.defaultModel || 'deepseek-chat';
+    let model = config.model || preset?.defaultModel || process.env.DEFAULT_MODEL || process.env.AI_MODEL || '';
 
     if (!apiKey) {
       if (config.provider === 'anubis-gateway' || baseUrl.includes('anubisroot.top')) {
@@ -659,7 +657,7 @@ export class AIService {
     }
 
     if (!model) {
-      model = preset?.defaultModel || 'deepseek-chat';
+      model = preset?.defaultModel || process.env.DEFAULT_MODEL || process.env.AI_MODEL || '';
     }
 
     return { baseUrl, apiKey, model };
@@ -758,14 +756,6 @@ export class AIService {
     error?: string;
   }> {
     const creds = this.resolveCredentials(config);
-
-    if (this.isVertexProvider(config.provider, creds.baseUrl, creds.apiKey)) {
-      return {
-        success: true,
-        models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
-      };
-    }
-
     const cleanBase = (creds.baseUrl || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
     if (!cleanBase) {
       return {
@@ -774,53 +764,102 @@ export class AIService {
         error: '未配置有效的 Base URL',
       };
     }
-    validateOutboundAiUrl(cleanBase, { allowLoopback: config.provider === 'ollama' });
-    const endpoint = cleanBase.endsWith('/models') ? cleanBase : `${cleanBase}/models`;
 
-    try {
-      const headers: Record<string, string> = {
-        'Accept': 'application/json',
-      };
-      if (creds.apiKey) {
+    const isOllama = config.provider === 'ollama' || /localhost:11434|127\.0\.0\.1:11434/i.test(cleanBase);
+    const isVertex = this.isVertexProvider(config.provider, cleanBase, creds.apiKey);
+    const isGeminiNative = !isVertex && cleanBase.includes('generativelanguage.googleapis.com') && !cleanBase.includes('/openai');
+    const isAnthropic = config.provider === 'claude' || cleanBase.includes('api.anthropic.com');
+
+    validateOutboundAiUrl(cleanBase, { allowLoopback: isOllama });
+
+    const normalizeModelId = (raw: unknown): string => {
+      if (typeof raw !== 'string') return '';
+      const trimmed = raw.trim();
+      if (!trimmed) return '';
+      if (trimmed.startsWith('publishers/google/models/')) {
+        return trimmed.slice('publishers/google/models/'.length);
+      }
+      if (trimmed.startsWith('models/')) {
+        return trimmed.slice('models/'.length);
+      }
+      return trimmed;
+    };
+
+    const parseModelPayload = (data: any): string[] => {
+      let rawList: unknown[] = [];
+      if (Array.isArray(data?.data)) {
+        rawList = data.data.map((m: any) => (typeof m === 'string' ? m : m?.id || m?.name));
+      } else if (Array.isArray(data?.models)) {
+        rawList = data.models.map((m: any) => (typeof m === 'string' ? m : m?.name || m?.id));
+      } else if (Array.isArray(data)) {
+        rawList = data.map((m: any) => (typeof m === 'string' ? m : m?.id || m?.name));
+      }
+      return Array.from(new Set(rawList.map(normalizeModelId).filter(Boolean))).sort();
+    };
+
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+    };
+    if (creds.apiKey) {
+      if (isVertex) {
+        headers['x-goog-api-key'] = creds.apiKey;
+      } else if (isAnthropic) {
+        headers['x-api-key'] = creds.apiKey;
+        headers['anthropic-version'] = '2023-06-01';
+      } else {
         headers['Authorization'] = `Bearer ${creds.apiKey}`;
       }
+    }
 
-      const res = await fetch(endpoint, {
-        method: 'GET',
-        headers,
-        signal: AbortSignal.timeout(15_000),
-      });
+    const endpoints: string[] = [];
+    if (isOllama) {
+      try {
+        const u = new URL(cleanBase);
+        endpoints.push(`${u.origin}/api/tags`);
+      } catch {
+        // Fall through to standard /models endpoint
+      }
+      endpoints.push(cleanBase.endsWith('/models') ? cleanBase : `${cleanBase}/models`);
+    } else if (isGeminiNative) {
+      const nativeBase = cleanBase.endsWith('/models') ? cleanBase : `${cleanBase}/models`;
+      endpoints.push(nativeBase);
+    } else if (isVertex) {
+      endpoints.push(cleanBase.endsWith('/models') ? cleanBase : `${cleanBase}/models`);
+    } else {
+      endpoints.push(cleanBase.endsWith('/models') ? cleanBase : `${cleanBase}/models`);
+    }
 
-      if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        return {
-          success: false,
-          models: [],
-          error: `获取模型列表失败 (${res.status}): ${errText.slice(0, 150)}`,
-        };
+    try {
+      let lastError = '无法获取模型列表';
+      for (let i = 0; i < endpoints.length; i++) {
+        const endpoint = endpoints[i];
+        const res = await fetch(endpoint, {
+          method: 'GET',
+          headers,
+          signal: AbortSignal.timeout(15_000),
+        });
+
+        if (!res.ok) {
+          const errText = await res.text().catch(() => '');
+          lastError = `获取模型列表失败 (HTTP ${res.status})${errText ? `: ${errText.slice(0, 150)}` : ''}`;
+          // Only retry next fallback endpoint (e.g. Ollama /api/tags -> /v1/models) on 404
+          if (res.status === 404 && i < endpoints.length - 1) {
+            continue;
+          }
+          return { success: false, models: [], error: lastError };
+        }
+
+        const data = await res.json();
+        const models = parseModelPayload(data);
+        return { success: true, models };
       }
 
-      const data = await res.json();
-      let modelList: string[] = [];
-      if (Array.isArray(data.data)) {
-        modelList = data.data.map((m: any) => m.id || m.name).filter(Boolean);
-      } else if (Array.isArray(data.models)) {
-        modelList = data.models.map((m: any) => m.name || m.id).filter(Boolean);
-      } else if (Array.isArray(data)) {
-        modelList = data.map((m: any) => (typeof m === 'string' ? m : m.id || m.name)).filter(Boolean);
-      }
-
-      modelList = Array.from(new Set(modelList)).sort();
-
-      return {
-        success: true,
-        models: modelList,
-      };
+      return { success: false, models: [], error: lastError };
     } catch (err: any) {
       return {
         success: false,
         models: [],
-        error: err.message || '网络连接超时或无法解析模型列表',
+        error: err?.message || '网络连接超时或无法解析模型列表',
       };
     }
   }
