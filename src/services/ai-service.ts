@@ -246,9 +246,41 @@ export interface AIRequestConfig {
   model?: string;
   temperature?: number;
   messages: ChatMessage[];
+  signal?: AbortSignal;
 }
 
 const DEFAULT_FETCH_TIMEOUT_MS = 60_000;
+
+function createRequestSignal(
+  externalSignal?: AbortSignal,
+  timeoutMs: number = DEFAULT_FETCH_TIMEOUT_MS
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`AI 请求超时 (${timeoutMs}ms)`));
+  }, timeoutMs);
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason ?? new Error('客户端已断开连接'));
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      onExternalAbort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const cleanup = () => {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  };
+
+  return { signal: controller.signal, cleanup };
+}
 
 /**
  * Validate outbound AI endpoint URL to mitigate SSRF against cloud metadata
@@ -437,8 +469,9 @@ export class AIService {
     messages: ChatMessage[];
     systemPrompt?: string;
     temperature?: number;
+    signal?: AbortSignal;
   }): Promise<Response> {
-    const { model, apiKey, messages, systemPrompt, temperature } = options;
+    const { model, apiKey, messages, systemPrompt, temperature, signal } = options;
     const targetModel = model || 'gemini-3.8-flash';
     const url = `https://aiplatform.googleapis.com/v1/publishers/google/models/${targetModel}:streamGenerateContent?alt=sse`;
     const u = new URL(url);
@@ -547,6 +580,17 @@ export class AIService {
           );
         }
       );
+      const onAbort = () => {
+        req.destroy(new Error('客户端已断开连接'));
+      };
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return reject(new Error('客户端已断开连接'));
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+        req.on('close', () => signal.removeEventListener('abort', onAbort));
+      }
       req.on('error', reject);
       req.write(JSON.stringify(payload));
       req.end();
@@ -785,6 +829,96 @@ export class AIService {
     }
   }
 
+  private async requestChatCompletionText(options: {
+    provider?: string;
+    baseUrl?: string;
+    apiKey?: string;
+    model?: string;
+    systemPrompt: string;
+    userPrompt: string;
+    temperature: number;
+    errorPrefix: string;
+    jsonMode?: boolean;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  }): Promise<string> {
+    const creds = this.resolveCredentials(options);
+    if (!creds.baseUrl) {
+      throw new Error('未配置 AI 供应商或 Base URL');
+    }
+
+    if (this.isVertexProvider(options.provider, creds.baseUrl, creds.apiKey)) {
+      return await this.callVertexExpress({
+        model: creds.model || 'gemini-3.8-flash',
+        apiKey: creds.apiKey,
+        messages: [{ role: 'user', content: options.userPrompt }],
+        systemPrompt: options.systemPrompt,
+        temperature: options.temperature,
+      });
+    }
+
+    validateOutboundAiUrl(creds.baseUrl, { allowLoopback: options.provider === 'ollama' });
+    const endpoint = this.normalizeUrl(creds.baseUrl);
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (creds.apiKey) {
+      headers['Authorization'] = `Bearer ${creds.apiKey}`;
+    }
+
+    const bodyBase = {
+      model: creds.model,
+      messages: [
+        { role: 'system', content: options.systemPrompt },
+        { role: 'user', content: options.userPrompt },
+      ],
+      temperature: options.temperature,
+      stream: false,
+    };
+
+    const { signal, cleanup } = createRequestSignal(options.signal, options.timeoutMs);
+    try {
+      let res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        signal,
+        body: JSON.stringify(
+          options.jsonMode ? { ...bodyBase, response_format: { type: 'json_object' } } : bodyBase
+        ),
+      });
+
+      if (options.jsonMode && !res.ok && res.status === 400) {
+        res = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          signal,
+          body: JSON.stringify(bodyBase),
+        });
+      }
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        let msg = `HTTP ${res.status}: ${res.statusText}`;
+        try {
+          const parsed = JSON.parse(errText);
+          if (parsed.error?.message) msg = parsed.error.message;
+        } catch {
+          if (errText.trim()) msg = `${msg} (${errText.slice(0, 200)})`;
+        }
+        throw new Error(`${options.errorPrefix}: ${msg}`);
+      }
+
+      const data = await res.json();
+      const content = data.choices?.[0]?.message?.content || '';
+      if (!content) {
+        throw new Error(`${options.errorPrefix}: AI 未返回有效内容`);
+      }
+      return content;
+    } finally {
+      cleanup();
+    }
+  }
+
   async streamChat(config: AIRequestConfig): Promise<Response> {
     const creds = this.resolveCredentials(config);
 
@@ -794,6 +928,7 @@ export class AIService {
         apiKey: creds.apiKey,
         messages: config.messages,
         temperature: config.temperature ?? 0.7,
+        signal: config.signal,
       });
     }
 
@@ -813,17 +948,22 @@ export class AIService {
       headers['Authorization'] = `Bearer ${creds.apiKey}`;
     }
 
-    return await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
-      body: JSON.stringify({
-        model: creds.model,
-        messages: config.messages,
-        temperature: config.temperature ?? 0.7,
-        stream: true,
-      }),
-    });
+    const { signal, cleanup } = createRequestSignal(config.signal, DEFAULT_FETCH_TIMEOUT_MS);
+    try {
+      return await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        signal,
+        body: JSON.stringify({
+          model: creds.model,
+          messages: config.messages,
+          temperature: config.temperature ?? 0.7,
+          stream: true,
+        }),
+      });
+    } finally {
+      cleanup();
+    }
   }
 
   async generateSkillTreePlan(options: {
@@ -849,19 +989,6 @@ export class AIService {
     }>;
     dependencies: Array<{ source: string; target: string; type?: string }>;
   }> {
-    const creds = this.resolveCredentials(options);
-    if (!creds.baseUrl) {
-      throw new Error('未配置 AI 供应商或 Base URL');
-    }
-
-    const endpoint = this.normalizeUrl(creds.baseUrl);
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (creds.apiKey) {
-      headers['Authorization'] = `Bearer ${creds.apiKey}`;
-    }
-
     const systemPrompt = `你是一位世界顶级的课程研发专家与知识图谱架构师。
 你的任务是根据用户提供的资料/教材/大纲文本，为《${options.topicName}》设计一套由浅入深、循序渐进、结构严谨的技能树（Skill Tree）。
 培养目标受众级别：${options.targetLevel || '零基础到实战精通'}。
@@ -905,35 +1032,17 @@ export class AIService {
 
     const userPrompt = `【以下是用户提供的教材/大纲/资料内容】：\n\n${options.materialText.slice(0, 15000)}\n\n请立即根据上述教材资料，提炼生成完整的技能树 JSON。`;
 
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model: creds.model,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-        temperature: 0.3,
-        stream: false,
-      }),
+    const rawContent = await this.requestChatCompletionText({
+      provider: options.provider,
+      baseUrl: options.baseUrl,
+      apiKey: options.apiKey,
+      model: options.model,
+      systemPrompt,
+      userPrompt,
+      temperature: 0.3,
+      jsonMode: true,
+      errorPrefix: 'AI 生成失败',
     });
-
-    if (!res.ok) {
-      const errText = await res.text();
-      let msg = `HTTP ${res.status}: ${res.statusText}`;
-      try {
-        const parsed = JSON.parse(errText);
-        if (parsed.error?.message) msg = parsed.error.message;
-      } catch {}
-      throw new Error(`AI 生成失败: ${msg}`);
-    }
-
-    const data = await res.json();
-    const rawContent = data.choices?.[0]?.message?.content || '';
-    if (!rawContent) {
-      throw new Error('AI 未返回有效内容');
-    }
 
     let cleaned = rawContent.trim();
     if (cleaned.startsWith('```json')) {
@@ -982,66 +1091,25 @@ export class AIService {
     apiKey?: string;
     model?: string;
     retries?: number;
+    signal?: AbortSignal;
   }): Promise<any> {
-    const creds = this.resolveCredentials(options);
-    if (!creds.baseUrl) {
-      throw new Error('未配置 AI 供应商或 Base URL');
-    }
-
     const maxAttempts = (options.retries ?? 1) + 1;
     let lastError: Error | null = null;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        let rawText = '';
-        if (this.isVertexProvider(options.provider, creds.baseUrl, creds.apiKey)) {
-          rawText = await this.callVertexExpress({
-            model: creds.model || 'gemini-3.8-flash',
-            apiKey: creds.apiKey,
-            messages: [{ role: 'user', content: options.userPrompt }],
-            systemPrompt: options.systemPrompt,
-            temperature: options.temperature ?? 0.2,
-          });
-        } else {
-          const endpoint = this.normalizeUrl(creds.baseUrl);
-          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-          if (creds.apiKey) headers['Authorization'] = `Bearer ${creds.apiKey}`;
-
-          const bodyBase = {
-            model: creds.model,
-            messages: [
-              { role: 'system', content: options.systemPrompt },
-              { role: 'user', content: options.userPrompt },
-            ],
-            temperature: options.temperature ?? 0.2,
-            stream: false,
-          };
-
-          validateOutboundAiUrl(creds.baseUrl, { allowLoopback: options.provider === 'ollama' });
-          let res = await fetch(endpoint, {
-            method: 'POST',
-            headers,
-            signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
-            body: JSON.stringify({ ...bodyBase, response_format: { type: 'json_object' } }),
-          });
-
-          if (!res.ok && res.status === 400) {
-            res = await fetch(endpoint, {
-              method: 'POST',
-              headers,
-              signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
-              body: JSON.stringify(bodyBase),
-            });
-          }
-
-          if (!res.ok) {
-            const errText = await res.text().catch(() => '');
-            throw new Error(`LLM 请求失败 (${res.status}): ${errText.slice(0, 200)}`);
-          }
-
-          const data = await res.json();
-          rawText = data.choices?.[0]?.message?.content || '';
-        }
+        const rawText = await this.requestChatCompletionText({
+          provider: options.provider,
+          baseUrl: options.baseUrl,
+          apiKey: options.apiKey,
+          model: options.model,
+          systemPrompt: options.systemPrompt,
+          userPrompt: options.userPrompt,
+          temperature: options.temperature ?? 0.2,
+          jsonMode: true,
+          errorPrefix: 'LLM 请求失败',
+          signal: options.signal,
+        });
 
         const cleaned = this.stripMarkdownFence(rawText);
         const start = cleaned.indexOf('{');
@@ -1120,6 +1188,7 @@ export class AIService {
     baseUrl?: string;
     apiKey?: string;
     model?: string;
+    signal?: AbortSignal;
   }): Promise<Response> {
     const { systemPrompt, userPrompt } = this.buildEnrichPrompts(options);
     return await this.streamChat({
@@ -1132,6 +1201,7 @@ export class AIService {
         { role: 'user', content: userPrompt },
       ],
       temperature: 0.45,
+      signal: options.signal,
     });
   }
 
@@ -1149,64 +1219,20 @@ export class AIService {
     baseUrl?: string;
     apiKey?: string;
     model?: string;
+    signal?: AbortSignal;
   }): Promise<string> {
-    const creds = this.resolveCredentials(options);
-    if (!creds.baseUrl) {
-      throw new Error('未配置 AI 供应商或 Base URL');
-    }
-
-    const endpoint = this.normalizeUrl(creds.baseUrl);
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (creds.apiKey) {
-      headers['Authorization'] = `Bearer ${creds.apiKey}`;
-    }
-
     const { systemPrompt, userPrompt } = this.buildEnrichPrompts(options);
-
-    // Fast-path: Google Cloud Vertex AI Express
-    if (this.isVertexProvider(options.provider, creds.baseUrl, creds.apiKey)) {
-      const rawContent = await this.callVertexExpress({
-        model: creds.model || 'gemini-3.8-flash',
-        apiKey: creds.apiKey,
-        messages: [{ role: 'user', content: userPrompt }],
-        systemPrompt,
-        temperature: 0.5,
-      });
-
-      return this.stripMarkdownFence(rawContent);
-    }
-
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model: creds.model,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-        temperature: 0.4,
-        stream: false,
-      }),
+    const content = await this.requestChatCompletionText({
+      provider: options.provider,
+      baseUrl: options.baseUrl,
+      apiKey: options.apiKey,
+      model: options.model,
+      systemPrompt,
+      userPrompt,
+      temperature: 0.4,
+      errorPrefix: 'AI 生成讲义失败',
+      signal: options.signal,
     });
-
-    if (!res.ok) {
-      const errText = await res.text();
-      let msg = `HTTP ${res.status}: ${res.statusText}`;
-      try {
-        const parsed = JSON.parse(errText);
-        if (parsed.error?.message) msg = parsed.error.message;
-      } catch {}
-      throw new Error(`AI 生成讲义失败: ${msg}`);
-    }
-
-    const data = await res.json();
-    const content = data.choices?.[0]?.message?.content || '';
-    if (!content) {
-      throw new Error('AI 未返回有效讲义内容');
-    }
 
     return this.stripMarkdownFence(content);
   }
@@ -1259,6 +1285,7 @@ export class AIService {
     baseUrl?: string;
     apiKey?: string;
     model?: string;
+    signal?: AbortSignal;
   }): Promise<Response> {
     const { systemPrompt, userPrompt } = this.buildExplainPrompts(options);
     return await this.streamChat({
@@ -1271,6 +1298,7 @@ export class AIService {
         { role: 'user', content: userPrompt },
       ],
       temperature: 0.3,
+      signal: options.signal,
     });
   }
 
@@ -1287,64 +1315,20 @@ export class AIService {
     baseUrl?: string;
     apiKey?: string;
     model?: string;
+    signal?: AbortSignal;
   }): Promise<string> {
-    const creds = this.resolveCredentials(options);
-    if (!creds.baseUrl) {
-      throw new Error('未配置 AI 供应商或 Base URL');
-    }
-
-    const endpoint = this.normalizeUrl(creds.baseUrl);
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (creds.apiKey) {
-      headers['Authorization'] = `Bearer ${creds.apiKey}`;
-    }
-
     const { systemPrompt, userPrompt } = this.buildExplainPrompts(options);
-
-    // Fast-path: Google Cloud Vertex AI Express
-    if (this.isVertexProvider(options.provider, creds.baseUrl, creds.apiKey)) {
-      const rawContent = await this.callVertexExpress({
-        model: creds.model || 'gemini-3.8-flash',
-        apiKey: creds.apiKey,
-        messages: [{ role: 'user', content: userPrompt }],
-        systemPrompt,
-        temperature: 0.3,
-      });
-
-      return this.stripMarkdownFence(rawContent);
-    }
-
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model: creds.model,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-        temperature: 0.3,
-        stream: false,
-      }),
+    const content = await this.requestChatCompletionText({
+      provider: options.provider,
+      baseUrl: options.baseUrl,
+      apiKey: options.apiKey,
+      model: options.model,
+      systemPrompt,
+      userPrompt,
+      temperature: 0.3,
+      errorPrefix: 'AI 解答失败',
+      signal: options.signal,
     });
-
-    if (!res.ok) {
-      const errText = await res.text();
-      let msg = `HTTP ${res.status}: ${res.statusText}`;
-      try {
-        const parsed = JSON.parse(errText);
-        if (parsed.error?.message) msg = parsed.error.message;
-      } catch {}
-      throw new Error(`AI 解答失败: ${msg}`);
-    }
-
-    const data = await res.json();
-    const content = data.choices?.[0]?.message?.content || '';
-    if (!content) {
-      throw new Error('AI 未返回有效解答');
-    }
 
     return this.stripMarkdownFence(content);
   }

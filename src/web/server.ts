@@ -8,6 +8,16 @@ import type { Server } from 'http';
 import { storage } from '../storage/index.js';
 import os from 'node:os';
 import { DependencyViewService, TaskService, TagService, authService, aiService, documentService, bookPipelineService, ragService, vaultService, loadDotEnv } from '../services/index.js';
+import {
+  GeneratedPlanSchema,
+  type GeneratedPlan,
+  type Milestone,
+  type ProjectData,
+  type Task,
+  type DependencyView,
+  type DependencyViewNode,
+  type DependencyViewEdge,
+} from '../models/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -551,11 +561,21 @@ export function createServer(port: number = 7860): Promise<Server> {
           }
         }
 
+        const abortController = new AbortController();
+        const onClientClose = () => {
+          if (!res.writableEnded) {
+            abortController.abort();
+          }
+        };
+        req.on('close', onClientClose);
+
         const upstreamRes = await aiService.streamChat({
           ...restBody,
           messages: enrichedMessages,
+          signal: abortController.signal,
         });
         if (!upstreamRes.ok) {
+          req.off('close', onClientClose);
           const errText = await upstreamRes.text();
           let msg = `Upstream error ${upstreamRes.status}: ${upstreamRes.statusText}`;
           try {
@@ -571,17 +591,26 @@ export function createServer(port: number = 7860): Promise<Server> {
         res.setHeader('Connection', 'keep-alive');
 
         if (!upstreamRes.body) {
+          req.off('close', onClientClose);
           res.end();
           return;
         }
 
         const reader = upstreamRes.body.getReader();
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          res.write(value);
+        try {
+          while (true) {
+            if (abortController.signal.aborted) {
+              await reader.cancel().catch(() => {});
+              break;
+            }
+            const { done, value } = await reader.read();
+            if (done) break;
+            res.write(value);
+          }
+        } finally {
+          req.off('close', onClientClose);
+          res.end();
         }
-        res.end();
       } catch (error) {
         if (!res.headersSent) {
           res.status(500).json({ error: (error as Error).message });
@@ -657,37 +686,50 @@ export function createServer(port: number = 7860): Promise<Server> {
         };
 
         if (stream) {
-          const upstreamRes = await aiService.streamEnrichTaskNotes({
-            taskTitle: task.title,
-            taskDescription: task.description,
-            projectTopic,
-            materialSnippets: materialSnippets || '（未检索到直接上传的讲义文件，请结合标准知识库与权威技术原理深入阐述）',
-            targetLevel,
-            focusPrompt,
-            provider,
-            baseUrl,
-            apiKey,
-            model,
-          });
-
-          if (!upstreamRes.ok) {
-            const errText = await upstreamRes.text().catch(() => '');
-            let msg = `AI 生成讲义失败 (${upstreamRes.status})`;
-            try {
-              const parsed = JSON.parse(errText);
-              if (parsed.error?.message) msg = parsed.error.message;
-            } catch {}
-            res.status(upstreamRes.status).json({ error: msg });
-            return;
-          }
-
-          await streamOpenAIDeltaSSE(upstreamRes, res, async (fullText) => {
-            if (!fullText.trim()) {
-              throw new Error('AI 未返回有效讲义内容');
+          const abortController = new AbortController();
+          const onClientClose = () => {
+            if (!res.writableEnded) {
+              abortController.abort();
             }
-            const { richDescription, finalTask } = await persistAndSync(fullText);
-            return { description: richDescription, task: finalTask };
-          });
+          };
+          req.on('close', onClientClose);
+
+          try {
+            const upstreamRes = await aiService.streamEnrichTaskNotes({
+              taskTitle: task.title,
+              taskDescription: task.description,
+              projectTopic,
+              materialSnippets: materialSnippets || '（未检索到直接上传的讲义文件，请结合标准知识库与权威技术原理深入阐述）',
+              targetLevel,
+              focusPrompt,
+              provider,
+              baseUrl,
+              apiKey,
+              model,
+              signal: abortController.signal,
+            });
+
+            if (!upstreamRes.ok) {
+              const errText = await upstreamRes.text().catch(() => '');
+              let msg = `AI 生成讲义失败 (${upstreamRes.status})`;
+              try {
+                const parsed = JSON.parse(errText);
+                if (parsed.error?.message) msg = parsed.error.message;
+              } catch {}
+              res.status(upstreamRes.status).json({ error: msg });
+              return;
+            }
+
+            await streamOpenAIDeltaSSE(upstreamRes, res, async (fullText) => {
+              if (!fullText.trim()) {
+                throw new Error('AI 未返回有效讲义内容');
+              }
+              const { richDescription, finalTask } = await persistAndSync(fullText);
+              return { description: richDescription, task: finalTask };
+            });
+          } finally {
+            req.off('close', onClientClose);
+          }
           return;
         }
 
@@ -768,32 +810,45 @@ export function createServer(port: number = 7860): Promise<Server> {
           : contextText;
 
         if (stream) {
-          const upstreamRes = await aiService.streamExplainAnnotation({
-            selectedText,
-            comment,
-            taskTitle: taskTitle || '当前课件',
-            contextText: mergedContext,
-            intent,
-            provider,
-            baseUrl,
-            apiKey,
-            model,
-          });
+          const abortController = new AbortController();
+          const onClientClose = () => {
+            if (!res.writableEnded) {
+              abortController.abort();
+            }
+          };
+          req.on('close', onClientClose);
 
-          if (!upstreamRes.ok) {
-            const errText = await upstreamRes.text().catch(() => '');
-            let msg = `AI 解答失败 (${upstreamRes.status})`;
-            try {
-              const parsed = JSON.parse(errText);
-              if (parsed.error?.message) msg = parsed.error.message;
-            } catch {}
-            res.status(upstreamRes.status).json({ error: msg });
-            return;
+          try {
+            const upstreamRes = await aiService.streamExplainAnnotation({
+              selectedText,
+              comment,
+              taskTitle: taskTitle || '当前课件',
+              contextText: mergedContext,
+              intent,
+              provider,
+              baseUrl,
+              apiKey,
+              model,
+              signal: abortController.signal,
+            });
+
+            if (!upstreamRes.ok) {
+              const errText = await upstreamRes.text().catch(() => '');
+              let msg = `AI 解答失败 (${upstreamRes.status})`;
+              try {
+                const parsed = JSON.parse(errText);
+                if (parsed.error?.message) msg = parsed.error.message;
+              } catch {}
+              res.status(upstreamRes.status).json({ error: msg });
+              return;
+            }
+
+            await streamOpenAIDeltaSSE(upstreamRes, res, async (fullText) => ({
+              reply: cleanMarkdownFence(fullText),
+            }));
+          } finally {
+            req.off('close', onClientClose);
           }
-
-          await streamOpenAIDeltaSSE(upstreamRes, res, async (fullText) => ({
-            reply: cleanMarkdownFence(fullText),
-          }));
           return;
         }
 
@@ -1120,7 +1175,7 @@ export function createServer(port: number = 7860): Promise<Server> {
 
         sendProgress(1, 4, '准备解析教材与参考资料...', 10);
 
-        let plan: any = null;
+        let rawPlan: unknown = null;
 
         // Try Deep Book Pipeline if an uploaded document is selected
         if (Array.isArray(documentIds) && documentIds.length > 0) {
@@ -1139,7 +1194,7 @@ export function createServer(port: number = 7860): Promise<Server> {
               sendProgress(1, 4, `启动沙箱解析《${doc.title}》目录树与知识章节...`, 15);
               const parsedBook = await bookPipelineService.parseBookFile(bookFilePath);
               if (parsedBook && parsedBook.chapter_count > 1) {
-                plan = await bookPipelineService.generateDeepSkillTree({
+                rawPlan = await bookPipelineService.generateDeepSkillTree({
                   bookData: parsedBook,
                   topicName: topicName || doc.title,
                   targetLevel,
@@ -1157,7 +1212,7 @@ export function createServer(port: number = 7860): Promise<Server> {
         }
 
         // Fallback to standard generation if deep pipeline not applicable
-        if (!plan) {
+        if (!rawPlan) {
           sendProgress(2, 4, '正在梳理教材资料并规划专属技能树...', 45);
           let combinedMaterial = rawMaterialText || '';
 
@@ -1174,7 +1229,7 @@ export function createServer(port: number = 7860): Promise<Server> {
             throw new Error('未提供任何教材文本或未选中有效资料');
           }
 
-          plan = await aiService.generateSkillTreePlan({
+          rawPlan = await aiService.generateSkillTreePlan({
             materialText: combinedMaterial,
             topicName: topicName || '专属学习技能树',
             targetLevel: targetLevel || '初学者至实战专家',
@@ -1185,9 +1240,19 @@ export function createServer(port: number = 7860): Promise<Server> {
           });
         }
 
+        const parsedPlan = GeneratedPlanSchema.safeParse(rawPlan);
+        if (!parsedPlan.success) {
+          const issueText = parsedPlan.error.issues
+            .slice(0, 5)
+            .map((i) => `${i.path.join('.') || 'root'}: ${i.message}`)
+            .join('; ');
+          throw new Error(`AI 生成的技能树结构未通过 Schema 校验: ${issueText}`);
+        }
+        const plan: GeneratedPlan = parsedPlan.data;
+
         sendProgress(4, 4, '正在存储并编排可视化拓扑视图...', 95);
 
-        let existingProject: any = null;
+        let existingProject: ProjectData | null = null;
         let targetProjId = req.body.projectId;
         if (!targetProjId && Array.isArray(documentIds) && documentIds.length > 0) {
           const firstDoc = await documentService.get(user.id, documentIds[0]);
@@ -1207,24 +1272,26 @@ export function createServer(port: number = 7860): Promise<Server> {
         const projectId = existingProject ? existingProject.project.id : `proj_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
         const now = new Date().toISOString();
 
-        const milestones = (plan.milestones || []).map((m: any, idx: number) => ({
+        const milestones: Milestone[] = plan.milestones.map((m, idx) => ({
           id: `ms_${Date.now()}_${idx}`,
+          projectId,
           title: m.title,
           description: '',
           targetDate: '',
-          status: 'planned' as const,
-          order: idx + 1,
+          status: 'planned',
+          order: m.order ?? idx + 1,
+          completedAt: null,
           createdAt: now,
           updatedAt: now,
         }));
 
         const milestoneIdMap: Record<string, string> = {};
-        (plan.milestones || []).forEach((m: any, idx: number) => {
+        plan.milestones.forEach((m, idx) => {
           milestoneIdMap[m.id] = milestones[idx].id;
         });
 
         const taskIdMap: Record<string, string> = {};
-        const tasks = (plan.tasks || []).map((t: any, idx: number) => {
+        const tasks: Task[] = plan.tasks.map((t, idx) => {
           const newTaskId = `task_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 6)}`;
           taskIdMap[t.id] = newTaskId;
           return {
@@ -1232,17 +1299,18 @@ export function createServer(port: number = 7860): Promise<Server> {
             projectId,
             title: t.title,
             subtitle: t.subtitle || '',
-            description: t.description || '',
-            status: idx === 0 ? ('in-progress' as const) : ('todo' as const),
-            priority: t.priority || 'medium',
-            milestoneId: milestoneIdMap[t.milestoneId] || milestones[0]?.id || null,
-            assignedTo: null,
+            description: t.description || t.summary || '',
+            status: idx === 0 ? 'in-progress' : 'todo',
+            priority: t.priority,
+            milestoneId: (t.milestoneId && milestoneIdMap[t.milestoneId]) || milestones[0]?.id || null,
+            assignee: null,
             estimatedHours: null,
             actualHours: null,
             startDate: null,
             dueDate: null,
             completedAt: null,
-            tags: t.tags || [],
+            tags: t.tags,
+            sourceRef: t.sourceRef,
             metadata: {},
             createdAt: now,
             updatedAt: now,
@@ -1250,7 +1318,7 @@ export function createServer(port: number = 7860): Promise<Server> {
         });
 
         const graphId = existingProject?.dependencyViews?.[0]?.id || `view_${Date.now()}`;
-        const nodes = tasks.map((t: any, idx: number) => ({
+        const nodes: DependencyViewNode[] = tasks.map((t, idx) => ({
           taskId: t.id,
           x: 60 + 280 * (idx % 3),
           y: 120 + 180 * Math.floor(idx / 3),
@@ -1258,9 +1326,9 @@ export function createServer(port: number = 7860): Promise<Server> {
           note: t.title,
         }));
 
-        const validTaskIds = new Set(tasks.map((t: any) => t.id));
-        const edges = (plan.dependencies || [])
-          .map((dep: any, idx: number) => {
+        const validTaskIds = new Set(tasks.map((t) => t.id));
+        const edges: DependencyViewEdge[] = plan.dependencies
+          .map((dep, idx) => {
             const s = taskIdMap[dep.source] || dep.source;
             const t = taskIdMap[dep.target] || dep.target;
             return {
@@ -1271,11 +1339,11 @@ export function createServer(port: number = 7860): Promise<Server> {
               createdAt: now,
             };
           })
-          .filter((e: any) => validTaskIds.has(e.fromTaskId) && validTaskIds.has(e.toTaskId) && e.fromTaskId !== e.toTaskId);
+          .filter((e) => validTaskIds.has(e.fromTaskId) && validTaskIds.has(e.toTaskId) && e.fromTaskId !== e.toTaskId);
 
         const finalProjectName = existingProject ? existingProject.project.name : (plan.name || topicName);
 
-        const dependencyView = {
+        const dependencyView: DependencyView = {
           id: graphId,
           projectId,
           name: '技能拓扑树',
@@ -1288,14 +1356,14 @@ export function createServer(port: number = 7860): Promise<Server> {
           updatedAt: now,
         };
 
-        const projectData = {
+        const projectData: ProjectData = {
           version: 1,
           project: {
             id: projectId,
             name: finalProjectName,
             description: plan.description || existingProject?.project?.description || '根据教材自动提炼生成的专属技能树',
-            projectType: 'skill-tree' as const,
-            status: 'active' as const,
+            projectType: 'skill-tree',
+            status: 'active',
             startDate: existingProject?.project?.startDate || now,
             targetDate: existingProject?.project?.targetDate || '',
             userId: user.id, // Strictly isolated per user!

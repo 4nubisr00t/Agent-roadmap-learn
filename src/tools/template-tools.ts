@@ -34,8 +34,12 @@ async function getTemplateFiles(): Promise<string[]> {
 
 async function loadTemplate(templateName: string): Promise<TemplateMetadata | null> {
   try {
-    const fileName = templateName.endsWith('.json') ? templateName : `${templateName}.json`;
-    const filePath = path.join(TEMPLATES_DIR, fileName);
+    const safeName = path.basename(templateName);
+    const fileName = safeName.endsWith('.json') ? safeName : `${safeName}.json`;
+    const filePath = path.resolve(TEMPLATES_DIR, fileName);
+    if (!filePath.startsWith(path.resolve(TEMPLATES_DIR) + path.sep)) {
+      return null;
+    }
     const content = await fs.readFile(filePath, 'utf-8');
     return JSON.parse(content) as TemplateMetadata;
   } catch {

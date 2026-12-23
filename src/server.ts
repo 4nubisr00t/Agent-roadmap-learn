@@ -48,6 +48,9 @@ import {
 	analyzeDependencyViewTool,
 	openWebInterfaceTool,
 	closeWebInterfaceTool,
+	listTemplatesTool,
+	getTemplateTool,
+	applyTemplateTool,
 } from "./tools/index.js";
 import { getAllResources, handleResourceRequest } from "./resources/index.js";
 import { getAllPrompts, getPromptByName } from "./prompts/index.js";
@@ -84,6 +87,9 @@ const allTools = [
 	analyzeDependencyViewTool,
 	openWebInterfaceTool,
 	closeWebInterfaceTool,
+	listTemplatesTool,
+	getTemplateTool,
+	applyTemplateTool,
 ];
 
 const toolMap = new Map(allTools.map((tool) => [tool.name, tool]));
