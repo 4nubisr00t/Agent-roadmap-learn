@@ -8,12 +8,19 @@ import DependencyViewsPanel from './components/DependencyViewsPanel.js';
 import TagManagerModal from './components/modals/TagManagerModal.js';
 import { AuthModal } from './components/modals/AuthModal.js';
 import { AISettingsModal, AISettingsState, loadMergedAISettings, normalizeSavedSettings } from './components/modals/AISettingsModal.js';
-import { DocumentManagerModal } from './components/modals/DocumentManagerModal.js';
-import { AIRoadmapGeneratorModal } from './components/modals/AIRoadmapGeneratorModal.js';
 import { TaskAIChat } from './components/TaskAIChat.js';
 import { useFeedback } from './components/FeedbackProvider.js';
 import { CommandPaletteModal } from './components/CommandPaletteModal.js';
-import { AnnotationDigestModal } from './components/modals/AnnotationDigestModal.js';
+
+const DocumentManagerModal = React.lazy(() =>
+  import('./components/modals/DocumentManagerModal.js').then((m) => ({ default: m.DocumentManagerModal }))
+);
+const AIRoadmapGeneratorModal = React.lazy(() =>
+  import('./components/modals/AIRoadmapGeneratorModal.js').then((m) => ({ default: m.AIRoadmapGeneratorModal }))
+);
+const AnnotationDigestModal = React.lazy(() =>
+  import('./components/modals/AnnotationDigestModal.js').then((m) => ({ default: m.AnnotationDigestModal }))
+);
 import {
   IconAI,
   IconLightning,
@@ -963,7 +970,7 @@ const App: React.FC = () => {
     if (!projId) return;
 
     const cfg = loadMergedAISettings(currentUser?.id);
-    const mentor = cfg.mentorEngine || cfg;
+    const mentor = cfg;
 
     setIsEnrichingTask(true);
     setStreamingLectureText('');
@@ -1032,7 +1039,7 @@ const App: React.FC = () => {
     const projId = tasks.find(t => t.task.id === editingTask.id)?.project.id || selectedProject;
 
     const cfg = loadMergedAISettings(currentUser?.id);
-    const mentor = cfg.mentorEngine || cfg;
+    const mentor = cfg;
 
     const intentLabel =
       finalIntent === 'example'
@@ -1134,7 +1141,7 @@ const App: React.FC = () => {
   const handleExplainExistingAnnotation = async (ann: AnnotationItem) => {
     if (!editingTask) return;
     const cfg = loadMergedAISettings(currentUser?.id);
-    const mentor = cfg.mentorEngine || cfg;
+    const mentor = cfg;
     const projId = tasks.find(t => t.task.id === editingTask.id)?.project.id || selectedProject;
 
     setAnnotations(prev => prev.map(a => a.id === ann.id ? { ...a, aiStatus: 'generating', aiResponse: '' } : a));
@@ -4429,6 +4436,8 @@ const App: React.FC = () => {
         currentUserId={currentUser?.id}
       />
 
+      {isDocManagerOpen && (
+      <React.Suspense fallback={null}>
       <DocumentManagerModal
         isOpen={isDocManagerOpen}
         onClose={() => setIsDocManagerOpen(false)}
@@ -4440,6 +4449,11 @@ const App: React.FC = () => {
         }}
       />
 
+      </React.Suspense>
+      )}
+
+      {isAIGeneratorOpen && (
+      <React.Suspense fallback={null}>
       <AIRoadmapGeneratorModal
         isOpen={isAIGeneratorOpen}
         onClose={() => {
@@ -4526,6 +4540,11 @@ const App: React.FC = () => {
         }}
       />
 
+      </React.Suspense>
+      )}
+
+      {isAnnotationDigestOpen && (
+      <React.Suspense fallback={null}>
       <AnnotationDigestModal
         isOpen={isAnnotationDigestOpen}
         onClose={() => setIsAnnotationDigestOpen(false)}
@@ -4544,6 +4563,8 @@ const App: React.FC = () => {
         }}
         onDeleteAnnotation={handleDeleteAnnotation}
       />
+      </React.Suspense>
+      )}
 
       {/* Floating Background Building Task Widget */}
       {activeBuildingJob && (

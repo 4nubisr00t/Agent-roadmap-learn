@@ -3,6 +3,7 @@ import { renderMarkdown, triggerMermaidRender } from '../utils/markdown.js';
 import { SYSTEM_PROMPTS, AISettingsState, loadMergedAISettings, normalizeSavedSettings } from './modals/AISettingsModal.js';
 import { IconAI, IconUser, IconBook, IconSend, IconSettings, IconFileText, IconSparkles, IconLightning } from './Icons.js';
 import { useFeedback } from './FeedbackProvider.js';
+import { apiFetch, apiStream, isAbortError } from '../api/client.js';
 
 interface Task {
   id: string;
@@ -68,14 +69,15 @@ export const TaskAIChat: React.FC<TaskAIChatProps> = ({
   const { confirm, toast } = useFeedback();
   const lastTriggerIdRef = useRef<number>(0);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const activeAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    const controller = new AbortController();
     setActiveSettings(loadMergedAISettings(currentUserId));
-    const token = localStorage.getItem('roadmap_auth_token');
-    fetch('/api/ai/config', {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    })
-      .then(res => res.json())
+    apiFetch<{ success?: boolean; data?: { serverKeys?: { vertex: boolean; anubis: boolean }; config?: unknown } }>(
+      '/api/ai/config',
+      { signal: controller.signal }
+    )
       .then(data => {
         if (data?.success && data.data) {
           if (data.data.serverKeys) setServerKeys(data.data.serverKeys);
@@ -89,15 +91,25 @@ export const TaskAIChat: React.FC<TaskAIChatProps> = ({
         }
       })
       .catch(() => {});
+    return () => controller.abort();
   }, [currentUserId]);
 
   useEffect(() => {
+    // Cancel any in-flight stream when switching tasks
+    activeAbortRef.current?.abort();
+    activeAbortRef.current = null;
+    setIsStreaming(false);
+    setStreamBuffer('');
     try {
       const saved = localStorage.getItem(cacheKey);
       setMessages(saved ? JSON.parse(saved) : []);
     } catch {
       setMessages([]);
     }
+    return () => {
+      activeAbortRef.current?.abort();
+      activeAbortRef.current = null;
+    };
   }, [cacheKey]);
 
   useEffect(() => {
@@ -196,15 +208,14 @@ export const TaskAIChat: React.FC<TaskAIChatProps> = ({
       ...newMessages.map(m => ({ role: m.role, content: m.content })),
     ];
 
+    activeAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+
     try {
-      const token = localStorage.getItem('roadmap_auth_token');
-      const response = await fetch('/api/ai/chat', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
+      const response = await apiStream(
+        '/api/ai/chat',
+        {
           projectId: project.id,
           taskId: task.id,
           provider: engine.providerId,
@@ -213,13 +224,9 @@ export const TaskAIChat: React.FC<TaskAIChatProps> = ({
           model: engine.model,
           temperature: cfg.temperature ?? 0.7,
           messages: apiMessages,
-        }),
-      });
-
-      if (!response.ok) {
-        const errorJson = await response.json().catch(() => ({}));
-        throw new Error(errorJson.error || `请求失败 (HTTP ${response.status})`);
-      }
+        },
+        controller.signal
+      );
 
       if (!response.body) {
         throw new Error('未接收到可读流');
@@ -231,6 +238,10 @@ export const TaskAIChat: React.FC<TaskAIChatProps> = ({
       let buffer = '';
 
       while (true) {
+        if (controller.signal.aborted) {
+          await reader.cancel().catch(() => {});
+          break;
+        }
         const { done, value } = await reader.read();
         if (done) break;
 
@@ -261,7 +272,7 @@ export const TaskAIChat: React.FC<TaskAIChatProps> = ({
         }
       }
 
-      if (accumulated) {
+      if (accumulated && !controller.signal.aborted) {
         const botMsg: ChatMessage = {
           id: `ast_${Date.now()}`,
           role: 'assistant',
@@ -271,16 +282,22 @@ export const TaskAIChat: React.FC<TaskAIChatProps> = ({
         setMessages(prev => [...prev, botMsg]);
       }
     } catch (err: any) {
+      if (isAbortError(err) || controller.signal.aborted) {
+        return;
+      }
       const errorMsg: ChatMessage = {
         id: `err_${Date.now()}`,
         role: 'assistant',
-        content: `**AI 响应异常**：${err.message || '未知网络错误'}。\n\n请在 [AI 配置] 中检查 API Key 或供应商连接。`,
+        content: `**AI 响应异常**：${err.message || '未知网络错误'}。\n\n请在「设置 AI 模型」中检查 API Key 或供应商连接。`,
         createdAt: Date.now(),
       };
       setMessages(prev => [...prev, errorMsg]);
     } finally {
-      setIsStreaming(false);
-      setStreamBuffer('');
+      if (activeAbortRef.current === controller) {
+        activeAbortRef.current = null;
+        setIsStreaming(false);
+        setStreamBuffer('');
+      }
     }
   };
 

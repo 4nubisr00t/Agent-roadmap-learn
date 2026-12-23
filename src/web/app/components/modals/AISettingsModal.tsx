@@ -25,13 +25,6 @@ export interface AIProviderPreset {
   apiKeyPlaceholder?: string;
 }
 
-export interface EngineConfig {
-  providerId: string;
-  baseUrl: string;
-  apiKey: string;
-  model: string;
-}
-
 export interface AISettingsState {
   providerId: string;
   baseUrl: string;
@@ -41,9 +34,6 @@ export interface AISettingsState {
   maxTokens?: number;
   systemPromptPreset: 'mentor' | 'rigorous' | 'socratic' | 'custom';
   customSystemPrompt: string;
-  // Backward compatibility fields
-  buildEngine?: EngineConfig;
-  mentorEngine?: EngineConfig;
 }
 
 export const DEFAULT_HUMAN_MENTOR_PROMPT = `你是一位极富人情味、生动透彻、通俗且直击底层本质的大学顶尖伴学导师。
@@ -206,16 +196,16 @@ export const BUILTIN_PRESETS: AIProviderPreset[] = [
   },
   {
     id: 'anubis-gateway',
-    name: 'Anubis Gateway (主机托管)',
+    name: 'Anubis Gateway (托管网关)',
     code: 'GATEWAY',
-    tag: '内置开箱即用',
+    tag: '可选托管',
     baseUrl: 'https://api.anubisroot.top/v1',
-    defaultModel: 'deepseek-v4.1-flash',
-    models: ['deepseek-v4.1-flash', 'deepseek-v4-pro'],
-    description: '服务器主机内置反代网关，免配置密钥，开箱即用零计费成本。',
+    defaultModel: 'deepseek-chat',
+    models: ['deepseek-chat', 'deepseek-reasoner'],
+    description: '可选的主机托管 OpenAI 兼容网关，支持自定义模型 ID（需配置环境变量 ANUBIS_GATEWAY_KEY）。',
     needApiKey: true,
     websiteUrl: 'https://api.anubisroot.top',
-    apiKeyPlaceholder: '已内置托管密钥',
+    apiKeyPlaceholder: '由 ANUBIS_GATEWAY_KEY 注入',
   },
   {
     id: 'vertex-gemini',
@@ -223,9 +213,9 @@ export const BUILTIN_PRESETS: AIProviderPreset[] = [
     code: 'VERTEX',
     tag: '云端直通',
     baseUrl: 'https://aiplatform.googleapis.com/v1/publishers/google/models',
-    defaultModel: 'gemini-3.8-flash',
-    models: ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-1.5-pro'],
-    description: 'Google Cloud Vertex AI 原生通道，支持超长上下文与极速响应。',
+    defaultModel: 'gemini-2.5-flash',
+    models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
+    description: 'Google Cloud Vertex AI 原生通道，支持超长上下文与流式响应。',
     needApiKey: true,
     websiteUrl: 'https://console.cloud.google.com/vertex-ai',
     apiKeyPlaceholder: 'AQ....',
@@ -255,27 +245,9 @@ export const DEFAULT_AI_CONFIG: AISettingsState = {
   customSystemPrompt: '',
 };
 
-export const DEFAULT_BUILD_ENGINE: EngineConfig = {
-  providerId: DEFAULT_AI_CONFIG.providerId,
-  baseUrl: DEFAULT_AI_CONFIG.baseUrl,
-  apiKey: DEFAULT_AI_CONFIG.apiKey,
-  model: DEFAULT_AI_CONFIG.model,
-};
-
-export const DEFAULT_MENTOR_ENGINE: EngineConfig = {
-  providerId: DEFAULT_AI_CONFIG.providerId,
-  baseUrl: DEFAULT_AI_CONFIG.baseUrl,
-  apiKey: DEFAULT_AI_CONFIG.apiKey,
-  model: DEFAULT_AI_CONFIG.model,
-};
-
 export const normalizeSavedSettings = (parsed: any): AISettingsState => {
-  if (!parsed || parsed.apiKey === 'sk-8edbc2d2456045068188e41b02d6d1b7') {
-    return {
-      ...DEFAULT_AI_CONFIG,
-      buildEngine: DEFAULT_BUILD_ENGINE,
-      mentorEngine: DEFAULT_MENTOR_ENGINE,
-    };
+  if (!parsed) {
+    return { ...DEFAULT_AI_CONFIG };
   }
 
   const providerId = parsed.providerId || parsed.mentorEngine?.providerId || DEFAULT_AI_CONFIG.providerId;
@@ -287,13 +259,6 @@ export const normalizeSavedSettings = (parsed: any): AISettingsState => {
   const systemPromptPreset = parsed.systemPromptPreset || DEFAULT_AI_CONFIG.systemPromptPreset;
   const customSystemPrompt = parsed.customSystemPrompt || '';
 
-  const unifiedEngine: EngineConfig = {
-    providerId,
-    baseUrl,
-    apiKey,
-    model,
-  };
-
   return {
     providerId,
     baseUrl,
@@ -303,8 +268,6 @@ export const normalizeSavedSettings = (parsed: any): AISettingsState => {
     maxTokens,
     systemPromptPreset,
     customSystemPrompt,
-    buildEngine: parsed.buildEngine ? { ...unifiedEngine, ...parsed.buildEngine } : unifiedEngine,
-    mentorEngine: parsed.mentorEngine ? { ...unifiedEngine, ...parsed.mentorEngine } : unifiedEngine,
   };
 };
 
@@ -317,11 +280,7 @@ export function loadMergedAISettings(currentUserId?: string): AISettingsState {
     const saved = localStorage.getItem('roadmap_ai_config');
     if (saved) return normalizeSavedSettings(JSON.parse(saved));
   } catch {}
-  return {
-    ...DEFAULT_AI_CONFIG,
-    buildEngine: DEFAULT_BUILD_ENGINE,
-    mentorEngine: DEFAULT_MENTOR_ENGINE,
-  };
+  return { ...DEFAULT_AI_CONFIG };
 }
 
 interface AISettingsModalProps {
@@ -481,31 +440,17 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({ isOpen, onClos
   };
 
   const handleResetDefaults = () => {
-    const def = DEFAULT_AI_CONFIG;
-    setSettings({
-      ...def,
-      buildEngine: { providerId: def.providerId, baseUrl: def.baseUrl, apiKey: def.apiKey, model: def.model },
-      mentorEngine: { providerId: def.providerId, baseUrl: def.baseUrl, apiKey: def.apiKey, model: def.model },
-    });
+    setSettings({ ...DEFAULT_AI_CONFIG });
     setTestResult(null);
     setFetchModelsMsg(null);
   };
 
   const handleSave = () => {
-    const unifiedEngine: EngineConfig = {
-      providerId: settings.providerId,
-      baseUrl: settings.baseUrl.trim(),
-      apiKey: settings.apiKey.trim(),
-      model: settings.model.trim(),
-    };
-
     const finalSettings: AISettingsState = {
       ...settings,
       baseUrl: settings.baseUrl.trim(),
       apiKey: settings.apiKey.trim(),
       model: settings.model.trim(),
-      buildEngine: unifiedEngine,
-      mentorEngine: unifiedEngine,
     };
 
     localStorage.setItem(userConfigKey, JSON.stringify(finalSettings));
@@ -521,7 +466,7 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({ isOpen, onClos
       }
     } catch {}
 
-    // Persist to server config for cross-device sync
+    // Persist canonical flat config to server
     const token = localStorage.getItem('roadmap_auth_token');
     if (token) {
       fetch('/api/ai/config', {
@@ -539,8 +484,6 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({ isOpen, onClos
           maxTokens: finalSettings.maxTokens,
           systemPromptPreset: finalSettings.systemPromptPreset,
           customSystemPrompt: finalSettings.customSystemPrompt,
-          mentorEngine: unifiedEngine,
-          buildEngine: unifiedEngine,
         }),
       }).catch(() => {});
     }
@@ -812,20 +755,29 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({ isOpen, onClos
             </div>
           </div>
 
-          {/* Advanced Inference Parameters Toggle */}
+          {/* Advanced Inference Parameters Accordion (Smooth Grid Transition) */}
           <div className="pt-1">
             <button
               type="button"
               onClick={() => setShowAdvanced(!showAdvanced)}
-              className="text-xs font-bold text-zinc-400 hover:text-amber-400 flex items-center gap-1.5 transition-colors"
+              aria-expanded={showAdvanced}
+              className="text-xs font-bold text-zinc-400 hover:text-amber-400 flex items-center justify-between w-full py-1.5 px-2.5 rounded-lg hover:bg-zinc-800/50 transition-colors"
             >
-              <IconSettings className="w-3.5 h-3.5" />
-              <span>{showAdvanced ? '收起高级推理与人设参数' : '展开高级推理与人设参数 (温度 / 导师风格 / 偏好)'}</span>
+              <span className="flex items-center gap-1.5">
+                <IconSettings className="w-3.5 h-3.5" />
+                <span>高级推理与导师风格</span>
+              </span>
+              <span
+                className={`text-[10px] text-zinc-500 transition-transform duration-200 ${showAdvanced ? 'rotate-180' : ''}`}
+              >
+                ▾
+              </span>
             </button>
           </div>
 
-          {showAdvanced && (
-            <div className="p-3.5 bg-zinc-950/70 border border-zinc-800/80 rounded-xl space-y-3.5 animate-fadeIn">
+          <div className={`lumi-accordion ${showAdvanced ? 'is-open' : ''}`}>
+            <div className="lumi-accordion-inner">
+            <div className="p-3.5 bg-zinc-950/70 border border-zinc-800/80 rounded-xl space-y-3.5">
               {/* Temperature Slider */}
               <div>
                 <div className="flex items-center justify-between mb-1">
@@ -891,7 +843,8 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({ isOpen, onClos
                 />
               </div>
             </div>
-          )}
+            </div>
+          </div>
 
           {/* Test Result Message */}
           {testResult && (

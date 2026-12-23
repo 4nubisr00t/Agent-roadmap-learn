@@ -283,19 +283,6 @@ export function createServer(port: number = 7860): Promise<Server> {
       maxTokens: 4096,
       systemPromptPreset: 'mentor',
       customSystemPrompt: '',
-      mentorEngine: {
-        providerId: 'deepseek',
-        baseUrl: 'https://api.deepseek.com/v1',
-        apiKey: '',
-        model: 'deepseek-chat',
-        systemPrompt: '',
-      },
-      buildEngine: {
-        providerId: 'deepseek',
-        baseUrl: 'https://api.deepseek.com/v1',
-        apiKey: '',
-        model: 'deepseek-chat',
-      },
     });
 
 
@@ -421,8 +408,6 @@ export function createServer(port: number = 7860): Promise<Server> {
               const systemPromptPreset = parsed.systemPromptPreset || savedConfig.systemPromptPreset;
               const customSystemPrompt = parsed.customSystemPrompt || '';
 
-              const unified = { providerId, baseUrl, apiKey, model };
-
               savedConfig = {
                 providerId,
                 baseUrl,
@@ -432,8 +417,6 @@ export function createServer(port: number = 7860): Promise<Server> {
                 maxTokens,
                 systemPromptPreset,
                 customSystemPrompt,
-                mentorEngine: parsed.mentorEngine ? { ...unified, ...parsed.mentorEngine } : unified,
-                buildEngine: parsed.buildEngine ? { ...unified, ...parsed.buildEngine } : unified,
               };
               break;
             } catch {}
@@ -446,18 +429,6 @@ export function createServer(port: number = 7860): Promise<Server> {
           apiKey: '',
           hasApiKey: Boolean(rawKey),
           apiKeyMasked: maskApiKey(rawKey),
-          mentorEngine: {
-            ...savedConfig.mentorEngine,
-            apiKey: '',
-            hasApiKey: Boolean(savedConfig.mentorEngine?.apiKey),
-            apiKeyMasked: maskApiKey(savedConfig.mentorEngine?.apiKey),
-          },
-          buildEngine: {
-            ...savedConfig.buildEngine,
-            apiKey: '',
-            hasApiKey: Boolean(savedConfig.buildEngine?.apiKey),
-            apiKeyMasked: maskApiKey(savedConfig.buildEngine?.apiKey),
-          },
         };
 
         res.json({
@@ -492,8 +463,6 @@ export function createServer(port: number = 7860): Promise<Server> {
         const systemPromptPreset = body.systemPromptPreset || base.systemPromptPreset;
         const customSystemPrompt = body.customSystemPrompt || '';
 
-        const unifiedEngine = { providerId, baseUrl, apiKey, model };
-
         const merged = {
           providerId,
           baseUrl,
@@ -503,8 +472,6 @@ export function createServer(port: number = 7860): Promise<Server> {
           maxTokens,
           systemPromptPreset,
           customSystemPrompt,
-          mentorEngine: body.mentorEngine ? { ...unifiedEngine, ...body.mentorEngine } : unifiedEngine,
-          buildEngine: body.buildEngine ? { ...unifiedEngine, ...body.buildEngine } : unifiedEngine,
           updatedAt: new Date().toISOString(),
         };
         fs.writeFileSync(getAiConfigFile(user.id), JSON.stringify(merged, null, 2), 'utf-8');

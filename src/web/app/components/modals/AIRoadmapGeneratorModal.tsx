@@ -99,10 +99,10 @@ export const AIRoadmapGeneratorModal: React.FC<AIRoadmapGeneratorModalProps> = (
           rawMaterialText: rawText.trim(),
           topicName: topicName.trim(),
           targetLevel,
-          provider: aiConfig?.providerId || aiConfig?.buildEngine?.providerId,
-          baseUrl: aiConfig?.baseUrl || aiConfig?.buildEngine?.baseUrl,
-          apiKey: aiConfig?.apiKey || aiConfig?.buildEngine?.apiKey,
-          model: aiConfig?.model || aiConfig?.buildEngine?.model,
+          provider: aiConfig?.providerId,
+          baseUrl: aiConfig?.baseUrl,
+          apiKey: aiConfig?.apiKey,
+          model: aiConfig?.model,
         }),
       });
 

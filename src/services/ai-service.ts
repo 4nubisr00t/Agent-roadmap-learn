@@ -196,16 +196,16 @@ export const PRESET_PROVIDERS: AIProviderPreset[] = [
   },
   {
     id: 'anubis-gateway',
-    name: 'Anubis Gateway (主机托管)',
+    name: 'Anubis Gateway (托管网关)',
     code: 'GATEWAY',
-    tag: '内置开箱即用',
+    tag: '可选托管',
     baseUrl: 'https://api.anubisroot.top/v1',
-    defaultModel: 'deepseek-v4.1-flash',
-    models: ['deepseek-v4.1-flash', 'deepseek-v4-pro'],
-    description: '服务器主机内置反代网关，免配置密钥，开箱即用零计费成本',
+    defaultModel: 'deepseek-chat',
+    models: ['deepseek-chat', 'deepseek-reasoner'],
+    description: '可选的主机托管 OpenAI 兼容网关，支持自定义模型 ID（需配置环境变量 ANUBIS_GATEWAY_KEY）',
     needApiKey: true,
     websiteUrl: 'https://api.anubisroot.top',
-    apiKeyPlaceholder: '已内置托管密钥',
+    apiKeyPlaceholder: '由 ANUBIS_GATEWAY_KEY 注入',
   },
   {
     id: 'vertex-gemini',
@@ -213,9 +213,9 @@ export const PRESET_PROVIDERS: AIProviderPreset[] = [
     code: 'VERTEX',
     tag: '云端直通',
     baseUrl: 'https://aiplatform.googleapis.com/v1/publishers/google/models',
-    defaultModel: 'gemini-3.8-flash',
-    models: ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-1.5-pro'],
-    description: 'Google Cloud Vertex AI 原生通道，支持超长上下文与极速响应',
+    defaultModel: 'gemini-2.5-flash',
+    models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
+    description: 'Google Cloud Vertex AI 原生通道，支持超长上下文与流式响应',
     needApiKey: true,
     websiteUrl: 'https://console.cloud.google.com/vertex-ai',
     apiKeyPlaceholder: 'AQ....',
@@ -386,7 +386,7 @@ export class AIService {
     temperature?: number;
   }): Promise<string> {
     const { model, apiKey, messages, systemPrompt, temperature } = options;
-    const targetModel = model || 'gemini-3.8-flash';
+    const targetModel = model || 'gemini-2.5-flash';
     const url = `https://aiplatform.googleapis.com/v1/publishers/google/models/${targetModel}:generateContent`;
     const u = new URL(url);
     const agent = this.getProxyAgent();
@@ -472,7 +472,7 @@ export class AIService {
     signal?: AbortSignal;
   }): Promise<Response> {
     const { model, apiKey, messages, systemPrompt, temperature, signal } = options;
-    const targetModel = model || 'gemini-3.8-flash';
+    const targetModel = model || 'gemini-2.5-flash';
     const url = `https://aiplatform.googleapis.com/v1/publishers/google/models/${targetModel}:streamGenerateContent?alt=sse`;
     const u = new URL(url);
     const agent = this.getProxyAgent();
@@ -611,20 +611,16 @@ export class AIService {
       return {
         baseUrl: 'https://aiplatform.googleapis.com/v1/publishers/google/models',
         apiKey: config.apiKey || VERTEX_EXPRESS_KEY,
-        model: config.model && config.model.startsWith('gemini') ? config.model : 'gemini-3.8-flash',
+        model: config.model && config.model.startsWith('gemini') ? config.model : 'gemini-2.5-flash',
       };
     }
 
     // Empty provider or explicit gateway falls back to configured env gateway
     if ((!config.provider && !config.baseUrl) || config.provider === 'anubis-gateway') {
-      const targetModel =
-        config.model === 'deepseek-v4-pro' || config.model === 'deepseek-v4.1-flash'
-          ? config.model
-          : process.env.AI_MODEL || 'deepseek-v4.1-flash';
       return {
         baseUrl: config.baseUrl || defaultGatewayUrl,
         apiKey: config.apiKey || ANUBIS_GATEWAY_KEY,
-        model: targetModel,
+        model: config.model || process.env.AI_MODEL || 'deepseek-chat',
       };
     }
 
@@ -632,7 +628,7 @@ export class AIService {
     
     let baseUrl = config.baseUrl || preset?.baseUrl || '';
     let apiKey = config.apiKey || '';
-    let model = config.model || preset?.defaultModel || 'deepseek-v4.1-flash';
+    let model = config.model || preset?.defaultModel || 'deepseek-chat';
 
     if (!apiKey) {
       if (config.provider === 'anubis-gateway' || baseUrl.includes('anubisroot.top')) {
@@ -663,7 +659,7 @@ export class AIService {
     }
 
     if (!model) {
-      model = preset?.defaultModel || 'deepseek-v4.1-flash';
+      model = preset?.defaultModel || 'deepseek-chat';
     }
 
     return { baseUrl, apiKey, model };
@@ -681,7 +677,7 @@ export class AIService {
       const start = Date.now();
       try {
         const reply = await this.callVertexExpress({
-          model: creds.model || 'gemini-3.8-flash',
+          model: creds.model || 'gemini-2.5-flash',
           apiKey: creds.apiKey,
           messages: [{ role: 'user', content: '测试连接，请回复一句话' }],
           temperature: 0.1,
@@ -766,7 +762,7 @@ export class AIService {
     if (this.isVertexProvider(config.provider, creds.baseUrl, creds.apiKey)) {
       return {
         success: true,
-        models: ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-1.5-pro'],
+        models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
       };
     }
 
@@ -849,7 +845,7 @@ export class AIService {
 
     if (this.isVertexProvider(options.provider, creds.baseUrl, creds.apiKey)) {
       return await this.callVertexExpress({
-        model: creds.model || 'gemini-3.8-flash',
+        model: creds.model || 'gemini-2.5-flash',
         apiKey: creds.apiKey,
         messages: [{ role: 'user', content: options.userPrompt }],
         systemPrompt: options.systemPrompt,
@@ -924,7 +920,7 @@ export class AIService {
 
     if (this.isVertexProvider(config.provider, creds.baseUrl, creds.apiKey)) {
       return await this.streamVertexExpress({
-        model: creds.model || 'gemini-3.8-flash',
+        model: creds.model || 'gemini-2.5-flash',
         apiKey: creds.apiKey,
         messages: config.messages,
         temperature: config.temperature ?? 0.7,

@@ -152,26 +152,27 @@
             transform: scale(0.96);
         }
 
-        /* Flagship CTA Metallic Shimmer */
+        /* Smooth Accordion Disclosure (Progressive Disclosure) */
+        .lumi-accordion {
+            display: grid;
+            grid-template-rows: 0fr;
+            opacity: 0;
+            transition: grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1),
+                        opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .lumi-accordion.is-open {
+            grid-template-rows: 1fr;
+            opacity: 1;
+        }
+        .lumi-accordion > .lumi-accordion-inner {
+            overflow: hidden;
+            min-height: 0;
+        }
+
+        /* Restrained CTA Hover Feedback (replaces constant looping shimmer) */
         .btn-shimmer-gold {
             position: relative;
             overflow: hidden;
-        }
-        .btn-shimmer-gold::after {
-            content: '';
-            position: absolute;
-            top: 0;
-            left: -120%;
-            width: 75%;
-            height: 100%;
-            background: linear-gradient(105deg, transparent 20%, rgba(255, 255, 255, 0.38) 50%, transparent 80%);
-            transform: skewX(-20deg);
-            animation: ctaShimmer 4.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
-            pointer-events: none;
-        }
-        @keyframes ctaShimmer {
-            0%, 55% { left: -120%; }
-            100% { left: 150%; }
         }
 
         /* Progress Luminous Beam */
@@ -179,17 +180,18 @@
             position: relative;
             overflow: hidden;
         }
-        .progress-beam::after {
-            content: '';
-            position: absolute;
-            inset: 0;
-            background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
-            transform: translateX(-100%);
-            animation: progressSweep 2.6s ease-in-out infinite;
-        }
-        @keyframes progressSweep {
-            0% { transform: translateX(-100%); }
-            60%, 100% { transform: translateX(160%); }
+
+        /* Respect user reduced-motion preference across all animations */
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after {
+                animation-duration: 0.01ms !important;
+                animation-iteration-count: 1 !important;
+                transition-duration: 0.01ms !important;
+                scroll-behavior: auto !important;
+            }
+            .aurora-orb-1, .aurora-orb-2 {
+                animation: none !important;
+            }
         }
 
         /* Ambient Glow & Leather Edge Shadows */

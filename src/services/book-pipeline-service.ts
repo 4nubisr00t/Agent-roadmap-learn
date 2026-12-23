@@ -171,7 +171,7 @@ export class BookPipelineService {
           onProgress?.({
             step: 1,
             totalSteps: 4,
-            message: '主建树引擎响应波动，正在自动切换 Vertex Gemini 3.8 Flash 兜底继续拆书...',
+            message: '主建树引擎响应波动，正在自动切换 Vertex Gemini 2.5 Flash 兜底继续拆书...',
             percent: 22,
           });
           return await aiService.completeJson({
@@ -179,7 +179,7 @@ export class BookPipelineService {
             userPrompt,
             temperature,
             provider: 'vertex-gemini',
-            model: 'gemini-3.8-flash',
+            model: 'gemini-2.5-flash',
             retries: 1,
           });
         }
