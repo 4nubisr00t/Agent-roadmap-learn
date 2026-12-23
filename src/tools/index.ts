@@ -49,3 +49,8 @@ export {
   getTemplateTool,
   applyTemplateTool,
 } from './template-tools.js';
+
+export {
+  syncTaskNoteToVaultTool,
+  getTaskSourceContextTool,
+} from './vault-tools.js';

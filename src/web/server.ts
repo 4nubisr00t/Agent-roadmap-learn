@@ -8,6 +8,7 @@ import type { Server } from 'http';
 import { storage } from '../storage/index.js';
 import os from 'node:os';
 import { DependencyViewService, TaskService, TagService, authService, aiService, documentService, bookPipelineService, ragService, vaultService, loadDotEnv } from '../services/index.js';
+import { validateAndRepairDag } from '../utils/dag-validator.js';
 import {
   GeneratedPlanSchema,
   type GeneratedPlan,
@@ -1197,6 +1198,7 @@ export function createServer(port: number = 7860): Promise<Server> {
                 rawPlan = await bookPipelineService.generateDeepSkillTree({
                   bookData: parsedBook,
                   topicName: topicName || doc.title,
+                  documentId: doc.id,
                   targetLevel,
                   provider,
                   baseUrl,
@@ -1326,20 +1328,23 @@ export function createServer(port: number = 7860): Promise<Server> {
           note: t.title,
         }));
 
-        const validTaskIds = new Set(tasks.map((t) => t.id));
-        const edges: DependencyViewEdge[] = plan.dependencies
-          .map((dep, idx) => {
-            const s = taskIdMap[dep.source] || dep.source;
-            const t = taskIdMap[dep.target] || dep.target;
-            return {
-              id: `edge_${Date.now()}_${idx}`,
-              fromTaskId: s,
-              toTaskId: t,
-              kind: 'hard' as const,
-              createdAt: now,
-            };
-          })
-          .filter((e) => validTaskIds.has(e.fromTaskId) && validTaskIds.has(e.toTaskId) && e.fromTaskId !== e.toTaskId);
+        const mappedDependencies = plan.dependencies.map((dep) => ({
+          source: taskIdMap[dep.source] || dep.source,
+          target: taskIdMap[dep.target] || dep.target,
+          type: dep.type,
+        }));
+        const dagValidation = validateAndRepairDag(tasks, mappedDependencies);
+        if (dagValidation.warnings.length > 0) {
+          console.error('[generate-roadmap] DAG validation warnings:', dagValidation.warnings);
+        }
+
+        const edges: DependencyViewEdge[] = dagValidation.validDependencies.map((dep, idx) => ({
+          id: `edge_${Date.now()}_${idx}`,
+          fromTaskId: dep.source,
+          toTaskId: dep.target,
+          kind: 'hard' as const,
+          createdAt: now,
+        }));
 
         const finalProjectName = existingProject ? existingProject.project.name : (plan.name || topicName);
 
@@ -1389,10 +1394,10 @@ export function createServer(port: number = 7860): Promise<Server> {
         }
 
         if (isStream) {
-          res.write(`data: ${JSON.stringify({ type: 'done', data: projectData })}\n\n`);
+          res.write(`data: ${JSON.stringify({ type: 'done', data: projectData, dagWarnings: dagValidation.warnings })}\n\n`);
           res.end();
         } else {
-          res.json({ success: true, data: projectData });
+          res.json({ success: true, data: projectData, dagWarnings: dagValidation.warnings });
         }
       } catch (err: any) {
         console.error('generate-roadmap error:', err);

@@ -145,13 +145,62 @@ export class VaultService {
   }
 
   /**
-   * Sync a single task note to Obsidian Vault
+   * Read the YAML frontmatter `id` field from a markdown note file without a full YAML parser.
+   */
+  public extractFrontmatterId(raw: string): string | null {
+    if (!raw.startsWith('---')) return null;
+    const endIdx = raw.indexOf('\n---', 3);
+    if (endIdx === -1) return null;
+    const header = raw.slice(3, endIdx);
+    const match = header.match(/^\s*id:\s*(?:"((?:\\.|[^"\\])*)"|'([^']*)'|([^\r\n#]+))/m);
+    if (!match) return null;
+    const rawVal = match[1] !== undefined
+      ? match[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\')
+      : (match[2] ?? match[3] ?? '').trim();
+    return rawVal || null;
+  }
+
+  /**
+   * Locate an existing note inside a project directory by its frontmatter `id`.
+   */
+  public findNoteByTaskId(projectDir: string, taskId: string): string | null {
+    if (!fs.existsSync(projectDir)) return null;
+    try {
+      const files = fs.readdirSync(projectDir);
+      for (const file of files) {
+        if (!file.endsWith('.md')) continue;
+        const candidate = path.join(projectDir, file);
+        try {
+          const stat = fs.statSync(candidate);
+          if (!stat.isFile()) continue;
+          const raw = fs.readFileSync(candidate, 'utf-8');
+          if (this.extractFrontmatterId(raw) === taskId) {
+            return candidate;
+          }
+        } catch {
+          // Skip unreadable note
+        }
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  private buildSafeShortId(taskId: string): string {
+    const cleaned = taskId.replace(/[^a-zA-Z0-9_-]/g, '');
+    return cleaned.slice(-6) || 'node';
+  }
+
+  /**
+   * Sync a single task note to Obsidian Vault, stably keyed by `task.id` in YAML frontmatter.
+   * Renames existing files on title change to avoid orphans and disambiguates duplicate titles.
    */
   public async syncTaskNote(
     project: { id: string; name: string },
     task: Task,
     relations?: { incoming?: string[]; outgoing?: string[] }
-  ): Promise<{ success: boolean; filePath?: string; relativePath?: string; error?: string }> {
+  ): Promise<{ success: boolean; filePath?: string; relativePath?: string; renamedFrom?: string; error?: string }> {
     const baseDir = this.getAgentLearnVaultDir();
     if (!baseDir) {
       return { success: false, error: '未能获取 Obsidian Vault 目录' };
@@ -164,8 +213,27 @@ export class VaultService {
         fs.mkdirSync(projectDir, { recursive: true });
       }
 
-      const noteFileName = `${this.sanitizeName(task.title || '未命名知识点')}.md`;
-      const fullPath = path.join(projectDir, noteFileName);
+      const baseTitle = this.sanitizeName(task.title || '未命名知识点');
+      const preferredName = `${baseTitle}.md`;
+      const preferredPath = path.join(projectDir, preferredName);
+      const existingById = this.findNoteByTaskId(projectDir, task.id);
+
+      let targetPath = preferredPath;
+      let renamedFrom: string | undefined;
+
+      // Avoid overwriting a different task's note that shares the same title
+      if (fs.existsSync(preferredPath) && existingById !== preferredPath) {
+        const existingIdAtPreferred = this.extractFrontmatterId(fs.readFileSync(preferredPath, 'utf-8'));
+        if (existingIdAtPreferred && existingIdAtPreferred !== task.id) {
+          targetPath = path.join(projectDir, `${baseTitle} (${this.buildSafeShortId(task.id)}).md`);
+        }
+      }
+
+      if (existingById && existingById !== targetPath) {
+        renamedFrom = existingById;
+      }
+
+      const noteFileName = path.basename(targetPath);
       const relativePath = path.join(this.defaultSubFolder, projectFolderName, noteFileName).replace(/\\/g, '/');
 
       const statusMap: Record<string, string> = {
@@ -182,6 +250,20 @@ export class VaultService {
         low: '选学扩展 (low)',
       };
 
+      const sourceRefLines: string[] = [];
+      if (task.sourceRef?.documentId) {
+        sourceRefLines.push(`sourceDocumentId: "${this.escapeYamlString(task.sourceRef.documentId)}"`);
+        if (task.sourceRef.chapterIndex !== undefined) {
+          sourceRefLines.push(`sourceChapterIndex: ${task.sourceRef.chapterIndex}`);
+        }
+        if (task.sourceRef.chapterTitle) {
+          sourceRefLines.push(`sourceChapterTitle: "${this.escapeYamlString(task.sourceRef.chapterTitle)}"`);
+        }
+        if (task.sourceRef.pageRange) {
+          sourceRefLines.push(`sourcePageRange: "${this.escapeYamlString(task.sourceRef.pageRange)}"`);
+        }
+      }
+
       // Obsidian Frontmatter (YAML)
       const frontmatter = [
         '---',
@@ -191,6 +273,7 @@ export class VaultService {
         `project: "${this.escapeYamlString(project.name)}"`,
         `status: "${this.escapeYamlString(task.status)}"`,
         `priority: "${this.escapeYamlString(task.priority)}"`,
+        ...sourceRefLines,
         `tags:`,
         `  - "AgentLearn"`,
         `  - "${this.escapeYamlString(this.sanitizeName(project.name))}"`,
@@ -230,12 +313,16 @@ export class VaultService {
 
       const fileContent = `${frontmatter}# ${task.title}\n\n${callout}${body}\n${relationsSection}`;
 
-      fs.writeFileSync(fullPath, fileContent, 'utf-8');
+      await fs.promises.writeFile(targetPath, fileContent, 'utf-8');
+      if (renamedFrom && fs.existsSync(renamedFrom)) {
+        await fs.promises.unlink(renamedFrom).catch(() => {});
+      }
 
       return {
         success: true,
-        filePath: fullPath,
+        filePath: targetPath,
         relativePath,
+        ...(renamedFrom ? { renamedFrom } : {}),
       };
     } catch (err: any) {
       console.error('[VaultService] syncTaskNote error:', err);
@@ -358,14 +445,16 @@ export class VaultService {
    */
   public readTaskNote(
     project: { name: string },
-    task: { title: string }
-  ): { exists: boolean; content?: string; lastModified?: string } {
+    task: { id?: string; title: string }
+  ): { exists: boolean; content?: string; filePath?: string; lastModified?: string } {
     const baseDir = this.getAgentLearnVaultDir();
     if (!baseDir) return { exists: false };
 
     const projectFolderName = this.sanitizeName(project.name || '默认知识图谱');
+    const projectDir = path.join(baseDir, projectFolderName);
     const noteFileName = `${this.sanitizeName(task.title || '未命名知识点')}.md`;
-    const fullPath = path.join(baseDir, projectFolderName, noteFileName);
+    const byIdPath = task.id ? this.findNoteByTaskId(projectDir, task.id) : null;
+    const fullPath = byIdPath ?? path.join(projectDir, noteFileName);
 
     if (!fs.existsSync(fullPath)) {
       return { exists: false };
@@ -394,6 +483,7 @@ export class VaultService {
       return {
         exists: true,
         content: cleanContent,
+        filePath: fullPath,
         lastModified: stat.mtime.toISOString(),
       };
     } catch (err) {

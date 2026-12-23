@@ -51,6 +51,8 @@ import {
 	listTemplatesTool,
 	getTemplateTool,
 	applyTemplateTool,
+	syncTaskNoteToVaultTool,
+	getTaskSourceContextTool,
 } from "./tools/index.js";
 import { getAllResources, handleResourceRequest } from "./resources/index.js";
 import { getAllPrompts, getPromptByName } from "./prompts/index.js";
@@ -90,6 +92,8 @@ const allTools = [
 	listTemplatesTool,
 	getTemplateTool,
 	applyTemplateTool,
+	syncTaskNoteToVaultTool,
+	getTaskSourceContextTool,
 ];
 
 const toolMap = new Map(allTools.map((tool) => [tool.name, tool]));

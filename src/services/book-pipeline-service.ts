@@ -2,6 +2,8 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { spawn } from 'child_process';
 import { aiService } from './ai-service.js';
+import { validateAndRepairDag } from '../utils/dag-validator.js';
+import type { TaskSourceRef } from '../models/index.js';
 
 export interface ParsedChapter {
   index: number;
@@ -118,6 +120,7 @@ export class BookPipelineService {
   async generateDeepSkillTree(options: {
     bookData: ParsedBookResult;
     topicName: string;
+    documentId?: string;
     targetLevel?: string;
     provider?: string;
     baseUrl?: string;
@@ -127,7 +130,7 @@ export class BookPipelineService {
   }): Promise<{
     name: string;
     description: string;
-    milestones: Array<{ id: string; title: string; order: number }>;
+    milestones: Array<{ id: string; title: string; order: number; chapterIndices?: number[] }>;
     tasks: Array<{
       id: string;
       title: string;
@@ -136,10 +139,13 @@ export class BookPipelineService {
       milestoneId: string;
       priority: 'critical' | 'high' | 'medium' | 'low';
       tags: string[];
+      sourceRef?: TaskSourceRef;
     }>;
     dependencies: Array<{ source: string; target: string; type?: string }>;
+    warnings?: string[];
   }> {
-    const { bookData, topicName, targetLevel, onProgress } = options;
+    const { bookData, topicName, documentId, targetLevel, onProgress } = options;
+    const warnings: string[] = [];
     const creds = aiService.resolveCredentials(options);
 
     if (!creds.baseUrl) {
@@ -221,15 +227,32 @@ ${chapterListBrief}
     let step1Result;
     try {
       step1Result = await callLLM(step1System, step1User);
-    } catch {
-      // Fallback default milestones if model fails
+    } catch (err) {
+      const actualIndices = bookData.chapters.map((c) => c.index);
+      if (actualIndices.length === 0) {
+        throw new Error(`阶段规划失败且教材未解析出任何有效章节: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      const groupCount = Math.min(3, actualIndices.length);
+      const chunkSize = Math.ceil(actualIndices.length / groupCount);
+      const stageTitles = ['第一阶段：基础认知与核心机制', '第二阶段：深度剖析与关键技术', '第三阶段：进阶拓展与实战沉淀'];
+      const dynamicMilestones = [];
+      for (let g = 0; g < groupCount; g++) {
+        const slice = actualIndices.slice(g * chunkSize, (g + 1) * chunkSize);
+        if (slice.length > 0) {
+          dynamicMilestones.push({
+            id: `m${g + 1}`,
+            title: stageTitles[g] || `第 ${g + 1} 阶段`,
+            order: g + 1,
+            chapterIndices: slice,
+          });
+        }
+      }
+      const msg = `Step 1 阶段规划 LLM 调用失败，已按真实解析目录（${actualIndices.length} 章）自动划分 ${dynamicMilestones.length} 个阶段`;
+      warnings.push(msg);
+      console.error(`[BookPipelineService] ${msg}:`, err);
       step1Result = {
-        description: `基于《${bookData.title}》全书架构提炼的专属进阶技能树`,
-        milestones: [
-          { id: 'm1', title: '第一阶段：基础认知与核心机制', order: 1, chapterIndices: [1, 2] },
-          { id: 'm2', title: '第二阶段：深度剖析与关键技术', order: 2, chapterIndices: [3, 4] },
-          { id: 'm3', title: '第三阶段：进阶拓展与实战沉淀', order: 3, chapterIndices: [5, 6] },
-        ],
+        description: `基于《${bookData.title}》全书真实目录提炼的进阶技能树`,
+        milestones: dynamicMilestones,
       };
     }
 
@@ -314,6 +337,7 @@ ${bookData.chapters.map(c => `第 ${c.index} 章: ${c.title} (页码: ${c.page_r
       milestoneId: string;
       priority: 'critical' | 'high' | 'medium' | 'low';
       tags: string[];
+      sourceRef?: TaskSourceRef;
     }> = [];
 
     let dependencies: Array<{ source: string; target: string; type?: string }> = [];
@@ -345,6 +369,16 @@ ${bookData.chapters.map(c => `第 ${c.index} 章: ${c.title} (页码: ${c.page_r
             milestoneId: t.milestoneId || chapterToMilestoneMap[chIdx] || milestones[0]?.id || 'm1',
             priority: t.priority || 'high',
             tags,
+            ...(documentId
+              ? {
+                  sourceRef: {
+                    documentId,
+                    chapterIndex: chIdx,
+                    chapterTitle: chTitle,
+                    pageRange: chPageRange,
+                  },
+                }
+              : {}),
           });
         });
       }
@@ -364,6 +398,16 @@ ${bookData.chapters.map(c => `第 ${c.index} 章: ${c.title} (页码: ${c.page_r
           milestoneId: msId,
           priority: 'high',
           tags: [`第${ch.index}章`, '原书章节'],
+          ...(documentId
+            ? {
+                sourceRef: {
+                  documentId,
+                  chapterIndex: ch.index,
+                  chapterTitle: ch.title,
+                  pageRange: ch.page_range,
+                },
+              }
+            : {}),
         });
       });
     }
@@ -379,6 +423,12 @@ ${bookData.chapters.map(c => `第 ${c.index} 章: ${c.title} (页码: ${c.page_r
       }
     }
 
+    const dagCheck = validateAndRepairDag(allTasks, dependencies);
+    if (dagCheck.warnings.length > 0) {
+      warnings.push(...dagCheck.warnings);
+      console.error('[BookPipelineService] DAG repair warnings:', dagCheck.warnings);
+    }
+
     onProgress?.({
       step: 3,
       totalSteps: 3,
@@ -391,7 +441,8 @@ ${bookData.chapters.map(c => `第 ${c.index} 章: ${c.title} (页码: ${c.page_r
       description: step1Result.description || `由大模型与沙箱基于《${bookData.title}》教材精讲深度构建`,
       milestones,
       tasks: allTasks,
-      dependencies,
+      dependencies: dagCheck.validDependencies,
+      warnings,
     };
   }
 }
