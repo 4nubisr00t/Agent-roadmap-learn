@@ -595,14 +595,26 @@ export class AIService {
     });
   }
 
+  private getTrustedInternalGatewayUrl(): string {
+    return (process.env.ANUBIS_GATEWAY_INTERNAL_URL || '').trim().replace(/\/+$/, '');
+  }
+
+  private isTrustedInternalGateway(baseUrl: string): boolean {
+    const internalUrl = this.getTrustedInternalGatewayUrl();
+    if (!internalUrl || !baseUrl) return false;
+    const cleanBase = baseUrl.trim().replace(/\/+$/, '');
+    return cleanBase === internalUrl || cleanBase.startsWith(`${internalUrl}/`);
+  }
+
   resolveCredentials(config: { provider?: string; baseUrl?: string; apiKey?: string; model?: string }): {
     baseUrl: string;
     apiKey: string;
     model: string;
   } {
     const ANUBIS_GATEWAY_KEY = process.env.ANUBIS_GATEWAY_KEY || '';
+    const internalGatewayUrl = this.getTrustedInternalGatewayUrl();
     const VERTEX_EXPRESS_KEY = process.env.VERTEX_API_KEY || process.env.GEMINI_API_KEY || '';
-    const defaultGatewayUrl = process.env.AI_BASE_URL || 'https://api.anubisroot.top/v1';
+    const defaultGatewayUrl = internalGatewayUrl || process.env.AI_BASE_URL || 'https://api.anubisroot.top/v1';
 
     // Check Vertex AI Express provider first
     if (this.isVertexProvider(config.provider, config.baseUrl, config.apiKey)) {
@@ -615,8 +627,11 @@ export class AIService {
 
     // Empty provider or explicit gateway falls back to configured env gateway
     if ((!config.provider && !config.baseUrl) || config.provider === 'anubis-gateway') {
+      const requestedBase = (config.baseUrl || '').trim();
+      const shouldUseInternal =
+        Boolean(internalGatewayUrl) && (!requestedBase || requestedBase.includes('api.anubisroot.top'));
       return {
-        baseUrl: config.baseUrl || defaultGatewayUrl,
+        baseUrl: shouldUseInternal ? internalGatewayUrl : requestedBase || defaultGatewayUrl,
         apiKey: config.apiKey || ANUBIS_GATEWAY_KEY,
         model: config.model || process.env.DEFAULT_MODEL || process.env.AI_MODEL || '',
       };
@@ -628,8 +643,16 @@ export class AIService {
     let apiKey = config.apiKey || '';
     let model = config.model || preset?.defaultModel || process.env.DEFAULT_MODEL || process.env.AI_MODEL || '';
 
+    if (internalGatewayUrl && baseUrl.includes('api.anubisroot.top')) {
+      baseUrl = internalGatewayUrl;
+    }
+
     if (!apiKey) {
-      if (config.provider === 'anubis-gateway' || baseUrl.includes('anubisroot.top')) {
+      if (
+        config.provider === 'anubis-gateway' ||
+        baseUrl.includes('anubisroot.top') ||
+        this.isTrustedInternalGateway(baseUrl)
+      ) {
         apiKey = ANUBIS_GATEWAY_KEY;
       } else if (config.provider === 'deepseek' || baseUrl.includes('deepseek')) {
         apiKey = process.env.DEEPSEEK_API_KEY || '';
@@ -701,7 +724,9 @@ export class AIService {
       return { success: false, error: '缺少 API Key' };
     }
 
-    validateOutboundAiUrl(creds.baseUrl, { allowLoopback: config.provider === 'ollama' });
+    validateOutboundAiUrl(creds.baseUrl, {
+      allowLoopback: config.provider === 'ollama' || this.isTrustedInternalGateway(creds.baseUrl),
+    });
     const endpoint = this.normalizeUrl(creds.baseUrl);
     const start = Date.now();
 
@@ -770,7 +795,9 @@ export class AIService {
     const isGeminiNative = !isVertex && cleanBase.includes('generativelanguage.googleapis.com') && !cleanBase.includes('/openai');
     const isAnthropic = config.provider === 'claude' || cleanBase.includes('api.anthropic.com');
 
-    validateOutboundAiUrl(cleanBase, { allowLoopback: isOllama });
+    validateOutboundAiUrl(cleanBase, {
+      allowLoopback: isOllama || this.isTrustedInternalGateway(cleanBase),
+    });
 
     const normalizeModelId = (raw: unknown): string => {
       if (typeof raw !== 'string') return '';
@@ -892,7 +919,9 @@ export class AIService {
       });
     }
 
-    validateOutboundAiUrl(creds.baseUrl, { allowLoopback: options.provider === 'ollama' });
+    validateOutboundAiUrl(creds.baseUrl, {
+      allowLoopback: options.provider === 'ollama' || this.isTrustedInternalGateway(creds.baseUrl),
+    });
     const endpoint = this.normalizeUrl(creds.baseUrl);
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -974,7 +1003,9 @@ export class AIService {
       throw new Error('未提供 API Key，请先在 AI 导师设置中配置');
     }
 
-    validateOutboundAiUrl(creds.baseUrl, { allowLoopback: config.provider === 'ollama' });
+    validateOutboundAiUrl(creds.baseUrl, {
+      allowLoopback: config.provider === 'ollama' || this.isTrustedInternalGateway(creds.baseUrl),
+    });
     const endpoint = this.normalizeUrl(creds.baseUrl);
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',

@@ -17,6 +17,7 @@ describe('Security hardening', () => {
   afterEach(async () => {
     await rm(tempDir, { recursive: true, force: true });
     delete process.env.ANUBIS_GATEWAY_KEY;
+    delete process.env.ANUBIS_GATEWAY_INTERNAL_URL;
     delete process.env.ALLOW_LOCAL_AI_URLS;
   });
 
@@ -110,6 +111,28 @@ describe('Security hardening', () => {
       expect(
         validateOutboundAiUrl('http://localhost:11434/v1', { allowLoopback: true })
       ).toBe('http://localhost:11434/v1');
+    });
+
+    it('routes anubis-gateway to server-configured ANUBIS_GATEWAY_INTERNAL_URL without opening arbitrary loopback SSRF', async () => {
+      process.env.ANUBIS_GATEWAY_INTERNAL_URL = 'http://127.0.0.1:8000/v1';
+      process.env.ANUBIS_GATEWAY_KEY = 'sk-internal-test';
+      const ai = new AIService();
+
+      const creds = ai.resolveCredentials({
+        provider: 'anubis-gateway',
+        baseUrl: 'https://api.anubisroot.top/v1',
+      });
+      expect(creds.baseUrl).toBe('http://127.0.0.1:8000/v1');
+      expect(creds.apiKey).toBe('sk-internal-test');
+
+      // Arbitrary loopback port remains blocked for custom providers
+      await expect(
+        ai.fetchModels({
+          provider: 'custom',
+          baseUrl: 'http://127.0.0.1:6379/v1',
+          apiKey: 'sk-test',
+        })
+      ).rejects.toThrow(/禁止访问/);
     });
   });
 
